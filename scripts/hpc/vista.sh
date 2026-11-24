@@ -5,7 +5,8 @@
 #
 # Usage (from the laptop, never on Vista):
 #     scripts/hpc/vista.sh open        open the shared connection if it is not open (prompts once)
-#     scripts/hpc/vista.sh             log in to a login node through it (opens it first if needed)
+#     scripts/hpc/vista.sh             log in to a login node through it (opens it first if needed, and
+#                                      installs the local terminal's description on Vista if it lacks it)
 #     scripts/hpc/vista.sh run CMD...  run one command on a login node; fails, without a prompt, when
 #                                      the connection is closed (for scripts and agents)
 #     scripts/hpc/vista.sh check       exit 0 if the connection is open, 1 otherwise
@@ -50,6 +51,15 @@ fi
 
 is_open() { ssh "${OPTS[@]}" -O check "$TARGET" >/dev/null 2>&1; }
 
+# A terminal Vista has no description of (Ghostty's xterm-ghostty, kitty's xterm-kitty, ...) breaks clear,
+# watch and editors there; its description is copied once into ~/.terminfo, which every node shares.
+ensure_terminfo() {
+    [[ -n "${TERM:-}" ]] && infocmp -x "$TERM" > /dev/null 2>&1 || return 0
+    ssh "${OPTS[@]}" -o BatchMode=yes "$TARGET" "infocmp '$TERM' > /dev/null 2>&1" && return 0
+    infocmp -x "$TERM" | ssh "${OPTS[@]}" -o BatchMode=yes "$TARGET" "tic -x - 2> /dev/null" \
+        && echo "Vista: installed the $TERM terminal description in ~/.terminfo"
+}
+
 open() {
     if is_open; then
         echo "Vista: the shared connection is already open ($SOCKET)"
@@ -63,7 +73,7 @@ open() {
 
 case "${1:-login}" in
     open)  open ;;
-    login) open; ssh "${OPTS[@]}" "$TARGET" ;;
+    login) open; ensure_terminfo; ssh "${OPTS[@]}" "$TARGET" ;;
     run)
         shift
         [[ $# -gt 0 ]] || { echo "usage: $0 run CMD..." >&2; exit 2; }
