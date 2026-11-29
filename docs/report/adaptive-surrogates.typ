@@ -2656,55 +2656,64 @@ of the initial sample needs a partial-sum buffer far larger than the
 #calc.round((80 + 1) * (80 + 2) / 2 * (80 + 1) * (80 + 2) / 2 * 8 / 1e6) MB of the Gram matrix itself.
 This is a limit of how the sum is implemented: a sum that reduces its chunks in stages would fit.
 
-#let sg = sa.growth.filter(g => g.depths.len() > 0 and g.m == 10)
-#let sg50 = sa.growth.filter(g => g.depths.len() > 0 and g.m == 50)
-#let sgpu = sa.growth.filter(g => g.depths.len() == 0)
+#let sg = sa.growth.filter(g => "deepest" in g and g.m == 10)
+#let sg50 = sa.growth.filter(g => "deepest" in g and g.m == 50)
+#let sgpu = sa.growth.filter(g => "failure" in g)
+#let sfull = sg.filter(g => g.gpu)
+#let shyb = sg.filter(g => not g.gpu)
+#let name(g) = g.problem.split(",").first()
 *The method, or this library's engine?* The reference ART ran on the cases where ours ran out of
 memory, with the same functions, domains, tolerance rule and test points and with $m = 10$
-(@tab:study-growth). #if sgpu.len() > 0 [It also ran out of GPU memory on Lorenz-96 at $d = 80$ with
-quadratic leaves, from its own root of $10 p = #(10 * (80 + 1) * (80 + 2) / 2)$ points.]
+(@tab:study-growth). #for g in sfull [On #eval(g.problem, mode: "markup") it ran fully on the GPU:
+its batched optimizer, its GPU sampling and its GPU oracle for the function. ]#for g in shyb [On
+#eval(g.problem, mode: "markup") it ran its GPU optimizer with sampling and the function on the host,
+which is slower but builds the same kind of tree. ]#if sgpu.len() > 0 [It also ran out of GPU memory
+on Lorenz-96 at $d = 80$ with quadratic leaves, from its own root of
+$10 p = #(10 * (80 + 1) * (80 + 2) / 2)$ points.]
 
+#let stab = sa.table
 #figure(kind: table, caption: brief([Tree width by depth: the reference ART and ours],
   [Nodes at each depth of the tree, for the reference ART and for this library's ART, with $m = 10$
   and 20 soft-search steps on the two cases where ours ran out of memory. The reference's last depth
   was still being processed when its time cap stopped it ("+").]), {
   set text(8pt)
   table(
-    columns: (auto,) + (1fr,) * (2 * sg.len()),
-    inset: (x: 6pt, y: 3pt),
+    columns: (auto,) + (1fr,) * (2 * stab.cases.len()),
+    inset: (x: 6pt, y: 2.6pt),
     align: center + horizon,
     table.header(
       table.cell(rowspan: 2)[Depth],
-      ..sg.map(g => table.cell(colspan: 2)[#eval(g.problem, mode: "markup"), tol #g.tol]),
-      ..sg.map(_ => ([reference], [ours])).flatten(),
+      ..stab.cases.map(c => table.cell(colspan: 2)[#eval(c.problem, mode: "markup"), tol #c.tol]),
+      ..stab.cases.map(c => ([reference #if c.gpu [(GPU)] else [(host sampling)]], [ours])).flatten(),
     ),
-    ..range(sg.first().depths.len()).map(i => (
-      str(sg.first().depths.at(i).depth),
-      ..sg.map(g => (g.depths.at(i).reference, g.depths.at(i).ours)).flatten(),
-    )).flatten(),
-    table.cell(colspan: 1 + 2 * sg.len(), align: left)[_Ours ran out of memory at_ #sg.map(g =>
-      [depth #g.ours_last.depth, #g.ours_last.nodes nodes (#eval(g.problem, mode: "markup"))]).join(", ")],
+    ..stab.rows.flatten(),
+    table.cell(colspan: 1 + 2 * stab.cases.len(), align: left)[_Ours ran out of memory at_ #sg.map(g =>
+      [depth #g.ours_last.depth, with #g.ours_last.nodes nodes in that level, on #name(g)]).join(", and ")],
   )
 }) <tab:study-growth>
 
-#let by-problem(gs, f) = gs.map(g => [#f(g) on #g.problem.split(",").first()]).join(" and ")
-At every depth it reached, the reference's tree is at least as wide as ours: it splits every node
-down to depth #by-problem(sg, g => g.full_binary_to), and with the study's settings, $m = 50$ and 200
-steps, down to depth #by-problem(sg50, g => g.full_binary_to). It is far slower, though: with its GPU
-optimizer and host sampling it prepares about #sg.first().rate nodes per second, against our
-#sg.first().ours_last.rate. Our trees held #by-problem(sg, g => [#g.ours_last.total million nodes])
-when they ran out of memory. At its measured rate the reference would need about
-#by-problem(sg, g => [#g.ours_last.days days]) to build trees that size, and at its measured
-#by-problem(sg, g => [#g.kib_per_node KiB per node]), such a tree needs several times the node's
-memory. The failures therefore come from how fast the method's tree grows at these
-tolerances. Our engine's level buffer and per-chunk sums move the limit by about one level, and do
-not remove it.
+#let by-problem(gs, f) = gs.map(g => [#f(g) on #name(g)]).join(" and ")
+At every depth it reached, the reference's tree is at least as wide as ours, and at its last complete
+depth it is #by-problem(sg.filter(g => "wider" in g), g => [#g.wider.times times as wide (depth #g.wider.depth)]).
+With the study's settings, $m = 50$ and 200 steps, it splits every node down to depth
+#by-problem(sg50, g => g.full_binary_to) as well.
+#for g in sfull [Fully on the GPU it prepared #g.prepared nodes on #name(g) in #g.elapsed, about
+#g.rate per second against our #g.ours_last.rate, and its memory grew to #g.gib GiB at a steady
+#g.kib_per_node KiB per node. At that rate it reaches the study's #g.budget.gib GiB budget at about
+#g.budget.nodes million nodes, during depth #g.budget.depth, where our ART reached depth
+#g.ours_last.depth before running out of memory. ]The reference's tree widens faster than ours and
+costs more memory per node, so it hits the same wall, and sooner. The failures therefore come from how
+fast the method's tree grows at these tolerances. Our engine's level buffer and per-chunk sums move the
+limit by about one level, and do not remove it.
 
 #pitfall(title: [An exploration, not part of the study])[
-  The runs of this section and the last are single seeds, outside the study's specification. The
-  reference ran slower than its fastest configuration, because its GPU sampler needs headers that
-  the CuPy build used here lacks. `studies/manuscript/art_settings/README.md` gives the scripts, the
-  commits and how to run them again.
+  The runs of this section and the last are single seeds, outside the study's specification, and each
+  reference run stopped at its time cap rather than at the memory limit, which is extrapolated from
+  its measured memory per node. The reference's GPU kernels compile here through
+  `studies/manuscript/art_settings/cupy_compat.py`, which adapts the compiler options to this
+  repository's CuPy without changing the kernels; with it all of the reference's GPU tests pass.
+  `studies/manuscript/art_settings/README.md` gives the scripts, the commits and how to run them
+  again.
 ]
 ]
 

@@ -6,7 +6,11 @@ against tol * max|f|) and test points, with the reference's own builder and its 
 10 s it writes how many nodes it has prepared at each depth and its memory to OUT.json, so a run that
 is stopped still shows how its tree grew.
 
-    PYTHONPATH=. python studies/manuscript/art_settings/reference.py REFERENCE_CHECKOUT FUNCTION D TOL DEGREE M ITERS OUT.json [--gpu [--cpu-sampling]]
+    PYTHONPATH=. python studies/manuscript/art_settings/reference.py REFERENCE_CHECKOUT FUNCTION D TOL DEGREE M ITERS OUT.json
+        [--gpu [--cpu-sampling]] [--reference-oracle]
+
+--reference-oracle evaluates Rosenbrock with the reference's own function object, which its GPU path
+runs on the device (other functions run on the host either way).
 """
 
 import argparse
@@ -16,28 +20,16 @@ import sys
 import threading
 import time
 from collections import Counter
-from pathlib import Path
 
 import numpy as np
 import psutil
 
 ref, function, d, tol, degree, m, iters, out = sys.argv[1:9]
-gpu = "--gpu" in sys.argv[9:]
-gpu_sampling = gpu and "--cpu-sampling" not in sys.argv[9:]
+flags = sys.argv[9:]
+gpu = "--gpu" in flags
+gpu_sampling = gpu and "--cpu-sampling" not in flags
 if gpu:
-    # The reference's GPU sampler includes curand_kernel.h, which ships in the nvidia-curand wheel;
-    # CuPy's runtime compiler does not search there, so every RawModule gets that include path.
-    import cupy
-    import nvidia.curand
-
-    _include = "-I" + str(Path(nvidia.curand.__path__[0]) / "include")
-    _RawModule = cupy.RawModule
-
-    class RawModuleWithCurand(_RawModule):
-        def __init__(self, *a, options=(), **kw):
-            super().__init__(*a, options=tuple(options) + (_include,), **kw)
-
-    cupy.RawModule = RawModuleWithCurand
+    import cupy_compat  # noqa: F401  (lets the reference's kernels compile with this repository's CuPy)
 d, tol, degree, m, iters = int(d), float(tol), int(degree), int(m), int(iters)
 sys.path[:0] = [ref, ref + "/examples"]
 
@@ -54,6 +46,18 @@ lo, hi = spec.FUNCTIONS[function].domain
 
 def target(X):
     return np.asarray(f_study(np.asarray(X, dtype=float).reshape(-1, d))).reshape(-1)
+
+
+if "--reference-oracle" in flags and function == "rosenbrock":
+    # the reference's own Rosenbrock (the study's formula, a = 1, b = 100), which its GPU path
+    # evaluates on the device; the study's function stays the judge of the test error
+    from benchmark_functions import RosenbrockFunction
+
+    oracle = RosenbrockFunction(dimension=d)
+    probe = np.random.default_rng(0).uniform(lo, hi, size=(1000, d))
+    assert np.allclose(oracle(probe), target(probe), rtol=1e-12), "the reference's Rosenbrock differs from the study's"
+else:
+    oracle = target
 
 
 # Lorenz-96 is tested on its absolute error only, against tol * max|f| (the study takes the maximum
@@ -95,6 +99,20 @@ def counted_prepare(self, job):
 
 RegressionTreeBuilder._prepare_node = counted_prepare
 
+if gpu_sampling:  # the GPU path prepares whole cohorts of queued nodes, outside _prepare_node
+    from art import _cuda_batched_builder as gpu_builder
+
+    _Dispatch = next(c for c in vars(gpu_builder).values() if isinstance(c, type) and hasattr(c, "prepare_batch"))
+    _prepare_batch = _Dispatch.prepare_batch
+
+    def counted_batch(self, jobs):
+        state["builder"] = self.builder
+        for job in jobs:
+            per_depth[int(job.depth)] += 1
+        return _prepare_batch(self, jobs)
+
+    _Dispatch.prepare_batch = counted_batch
+
 
 def snapshot():
     b = state["builder"]
@@ -125,7 +143,7 @@ def logger():
 threading.Thread(target=logger, daemon=True).start()
 domain = BoxDomain(np.array([[lo, hi]] * d, dtype=float))
 try:
-    run = helpers.build_tree_benchmark(args, domain, target)
+    run = helpers.build_tree_benchmark(args, domain, oracle)
     leaves, stack = 0, [getattr(run.tree, "root", run.tree)]
     while stack:
         n = stack.pop()

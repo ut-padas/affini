@@ -2,12 +2,12 @@
 # ART with other ARTSettings, ours and the reference's, on one GPU node: the cases of README.md, each
 # in its own process under a time cap, inside the job's time. Run from the repository root:
 #     REFERENCE=<reference ART checkout> PY=<python> bash studies/manuscript/art_settings/run.sh ours|reference
-# Results go to studies/manuscript/output/art_settings/{ours,reference,logs}.
+# Results go to studies/manuscript/output/art_settings/{ours,reference_gpu,logs}.
 set -u
 PHASE=$1
 PY=${PY:-python}
 OUT=studies/manuscript/output/art_settings
-mkdir -p $OUT/ours $OUT/reference $OUT/logs
+mkdir -p $OUT/ours $OUT/reference_gpu $OUT/logs
 export PYTHONPATH=$PWD SURROGATE_MPI=off
 END=$(date -d "$(scontrol show job $SLURM_JOB_ID | grep -o 'EndTime=[^ ]*' | cut -d= -f2)" +%s)
 DEADLINE=$((END - 120))
@@ -23,16 +23,14 @@ ours() {
   tail -1 $OUT/logs/$key.log
 }
 
-# reference FUNCTION D TOL DEGREE M ITERS CAP
+# reference FUNCTION D TOL DEGREE M ITERS CAP: fully on the GPU (optimizer, sampling and, for
+# Rosenbrock, its own GPU oracle), its kernels compiled through cupy_compat.py
 reference() {
-  local key="ref_$1_d$2_tol$3_deg$4_m$5_it$6" c; c=$(cap $7)
-  [ -f $OUT/reference/$key.json ] && return
+  local key="ref_gpu_$1_d$2_tol$3_deg$4_m$5_it$6" c; c=$(cap $7)
+  [ -f $OUT/reference_gpu/$key.json ] && return
   [ $c -lt 60 ] && { echo "skip $key: $c s left"; return; }
-  SURROGATE_DEVICE=cpu timeout -s TERM $c $PY studies/manuscript/art_settings/reference.py $REFERENCE $1 $2 $3 $4 $5 $6 $OUT/reference/$key.json --gpu > $OUT/logs/$key.log 2>&1
-  if grep -q CompileException $OUT/logs/$key.log; then  # the GPU sampler needs headers some CuPy builds lack
-    c=$(cap $7)
-    SURROGATE_DEVICE=cpu timeout -s TERM $c $PY studies/manuscript/art_settings/reference.py $REFERENCE $1 $2 $3 $4 $5 $6 $OUT/reference/$key.json --gpu --cpu-sampling > $OUT/logs/$key.log 2>&1
-  fi
+  SURROGATE_DEVICE=cpu timeout -s TERM $c $PY studies/manuscript/art_settings/reference.py $REFERENCE $1 $2 $3 $4 $5 $6 \
+    $OUT/reference_gpu/$key.json --gpu --reference-oracle > $OUT/logs/$key.log 2>&1
   grep "^REF" $OUT/logs/$key.log | tail -1
 }
 
@@ -52,9 +50,7 @@ if [ "$PHASE" = ours ]; then
   ours wave 10 0.05 art_affine 2 $N $I 900
   ours rosenbrock 10 0.05 art_quadratic 0 $N $I 3600    # 3.6 h at the study's settings
 else
-  reference lorenz96 80 0.1 2 $N $I 900
-  reference rosenbrock 10 0.1 1 $N $I 900
-  reference wave 10 0.05 1 $N $I 900
-  reference rosenbrock 10 0.1 1 50 200 900
-  reference wave 10 0.05 1 50 200 900
+  reference rosenbrock 10 0.1 1 $N $I 3600      # until the job ends: the reference's tree width and memory
+  reference wave 10 0.05 1 $N $I 1800
+  reference lorenz96 80 0.1 2 $N $I 600
 fi

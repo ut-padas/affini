@@ -5621,6 +5621,7 @@
     "tol": "0.1",
     "m": 10,
     "degree": 2,
+    "gpu": false,
     "failure": "OutOfMemoryError",
     "depths": []
    },
@@ -5629,174 +5630,211 @@
     "tol": "0.1",
     "m": 10,
     "degree": 1,
-    "depths": [
-     {
-      "depth": 10,
-      "reference": "1,024",
-      "ours": "1,018"
-     },
-     {
-      "depth": 11,
-      "reference": "2,048",
-      "ours": "2,020"
-     },
-     {
-      "depth": 12,
-      "reference": "4,096",
-      "ours": "3,928"
-     },
-     {
-      "depth": 13,
-      "reference": "8,182",
-      "ours": "7,486"
-     },
-     {
-      "depth": 14,
-      "reference": "16,322",
-      "ours": "13,676"
-     },
-     {
-      "depth": 15,
-      "reference": "24,326+",
-      "ours": "23,918"
-     }
-    ],
+    "gpu": true,
+    "deepest": 23,
+    "full_binary_to": 9,
+    "elapsed": "49 min",
+    "prepared": "5,065,627",
+    "gib": "74.7",
+    "rate": "1,719",
+    "kib_per_node": "15",
     "ours_last": {
      "depth": 33,
      "nodes": "5,828,078",
      "total": "32",
-     "rate": "154,955",
-     "days": "6"
+     "rate": "154,955"
     },
-    "full_binary_to": 12,
-    "elapsed": "15 min",
-    "prepared": "57,021",
-    "rate": "63",
-    "kib_per_node": "33",
-    "gib": "1.8"
+    "wider": {
+     "depth": 22,
+     "times": "4.5"
+    },
+    "budget": {
+     "gib": "106",
+     "nodes": "7.2",
+     "depth": 23
+    },
+    "depths": [
+     1
+    ]
    },
    {
     "problem": "Rosenbrock, $d = 10$",
     "tol": "0.1",
     "m": 50,
     "degree": 1,
-    "depths": [
-     {
-      "depth": 10,
-      "reference": "1,024",
-      "ours": "–"
-     },
-     {
-      "depth": 11,
-      "reference": "2,048",
-      "ours": "–"
-     },
-     {
-      "depth": 12,
-      "reference": "4,096",
-      "ours": "–"
-     },
-     {
-      "depth": 13,
-      "reference": "2,889+",
-      "ours": "–"
-     }
-    ],
-    "ours_last": null,
+    "gpu": false,
+    "deepest": 13,
     "full_binary_to": 12,
     "elapsed": "15 min",
     "prepared": "11,080",
+    "gib": "1.2",
     "rate": "12",
     "kib_per_node": "117",
-    "gib": "1.2"
+    "ours_last": null,
+    "depths": [
+     1
+    ]
    },
    {
     "problem": "Wave, $d = 10$",
     "tol": "0.05",
     "m": 10,
     "degree": 1,
-    "depths": [
-     {
-      "depth": 10,
-      "reference": "1,024",
-      "ours": "938"
-     },
-     {
-      "depth": 11,
-      "reference": "2,048",
-      "ours": "1,746"
-     },
-     {
-      "depth": 12,
-      "reference": "4,096",
-      "ours": "3,072"
-     },
-     {
-      "depth": 13,
-      "reference": "8,192",
-      "ours": "5,404"
-     },
-     {
-      "depth": 14,
-      "reference": "16,384",
-      "ours": "9,354"
-     },
-     {
-      "depth": 15,
-      "reference": "23,272+",
-      "ours": "16,162"
-     }
-    ],
+    "gpu": false,
+    "deepest": 15,
+    "full_binary_to": 14,
+    "elapsed": "15 min",
+    "prepared": "56,039",
+    "gib": "1.7",
+    "rate": "62",
+    "kib_per_node": "31",
     "ours_last": {
      "depth": 31,
      "nodes": "5,891,190",
      "total": "25",
-     "rate": "155,759",
-     "days": "5"
+     "rate": "155,759"
     },
-    "full_binary_to": 14,
-    "elapsed": "15 min",
-    "prepared": "56,039",
-    "rate": "62",
-    "kib_per_node": "31",
-    "gib": "1.7"
+    "wider": {
+     "depth": 14,
+     "times": "1.8"
+    },
+    "depths": [
+     1
+    ]
    },
    {
     "problem": "Wave, $d = 10$",
     "tol": "0.05",
     "m": 50,
     "degree": 1,
-    "depths": [
-     {
-      "depth": 10,
-      "reference": "1,024",
-      "ours": "–"
-     },
-     {
-      "depth": 11,
-      "reference": "2,048",
-      "ours": "–"
-     },
-     {
-      "depth": 12,
-      "reference": "4,096",
-      "ours": "–"
-     },
-     {
-      "depth": 13,
-      "reference": "665+",
-      "ours": "–"
-     }
-    ],
-    "ours_last": null,
+    "gpu": false,
+    "deepest": 13,
     "full_binary_to": 12,
     "elapsed": "12 min",
     "prepared": "8,856",
+    "gib": "1.1",
     "rate": "12",
     "kib_per_node": "134",
-    "gib": "1.1"
+    "ours_last": null,
+    "depths": [
+     1
+    ]
    }
-  ]
+  ],
+  "table": {
+   "cases": [
+    {
+     "problem": "Rosenbrock, $d = 10$",
+     "tol": "0.1",
+     "gpu": true
+    },
+    {
+     "problem": "Wave, $d = 10$",
+     "tol": "0.05",
+     "gpu": false
+    }
+   ],
+   "rows": [
+    [
+     "10",
+     "1,020",
+     "1,018",
+     "1,024",
+     "938"
+    ],
+    [
+     "11",
+     "2,036",
+     "2,020",
+     "2,048",
+     "1,746"
+    ],
+    [
+     "12",
+     "4,058",
+     "3,928",
+     "4,096",
+     "3,072"
+    ],
+    [
+     "13",
+     "8,064",
+     "7,486",
+     "8,192",
+     "5,404"
+    ],
+    [
+     "14",
+     "15,934",
+     "13,676",
+     "16,384",
+     "9,354"
+    ],
+    [
+     "15",
+     "31,206",
+     "23,918",
+     "23,272+",
+     "16,162"
+    ],
+    [
+     "16",
+     "60,370",
+     "40,788",
+     "–",
+     "27,712"
+    ],
+    [
+     "17",
+     "115,446",
+     "66,836",
+     "–",
+     "46,122"
+    ],
+    [
+     "18",
+     "217,048",
+     "106,180",
+     "–",
+     "74,910"
+    ],
+    [
+     "19",
+     "400,354",
+     "162,038",
+     "–",
+     "119,494"
+    ],
+    [
+     "20",
+     "721,764",
+     "240,546",
+     "–",
+     "186,078"
+    ],
+    [
+     "21",
+     "1,271,080",
+     "346,326",
+     "–",
+     "283,414"
+    ],
+    [
+     "22",
+     "2,181,880",
+     "487,394",
+     "–",
+     "422,844"
+    ],
+    [
+     "23",
+     "34,344+",
+     "669,848",
+     "–",
+     "616,524"
+    ]
+   ]
+  }
  },
  "failures": [
   {

@@ -17,10 +17,14 @@ runs that ran out of memory:
   each run compares one to one with it. It prints every level's size, which survives a run that runs
   out of memory.
 - `reference.py`: the reference ART (a separate checkout) on the same function, domain, tolerance
-  rule and test points, with its own BFS builder. It writes the nodes prepared per depth, its memory
-  and its evaluations every 10 s, so a run stopped by its time cap still records its growth. Its GPU
-  sampler needs headers that the CuPy wheels used here lack (cuRAND's include path, C++17 and
-  `math.h`), so `run.sh` falls back to its GPU optimizer with host sampling.
+  rule and test points, with its own BFS builder; with `--gpu` fully on the GPU (batched optimizer,
+  GPU sampling, and with `--reference-oracle` its GPU Rosenbrock oracle, checked against the study's
+  function). It writes the nodes prepared per depth, its memory and its evaluations every 10 s, so a
+  run stopped by its time cap still records its growth.
+- `cupy_compat.py`: lets the reference's CUDA kernels compile with this repository's CuPy (C++17,
+  cuRAND's include path, stand-ins for `math.h` and `stddef.h`) without changing them. With it all of
+  the reference's GPU tests pass: from the reference checkout,
+  `PYTHONPATH=<this folder> python -m pytest -p cupy_compat tests/test_cuda_*.py`.
 - `run.sh ours|reference`: the cases, each in its own process under a time cap, inside one GPU
   job's time. Seed 0 throughout, apart from the Wave d = 10 case whose seed 2 ran out of memory in
   the study.
@@ -38,5 +42,6 @@ REFERENCE=<reference ART checkout> PY=.venv/bin/python bash studies/manuscript/a
 ```
 
 The recorded runs used the study's code at commit `c14ed5b` and the reference ART at commit
-`7aa9070`, on 2026-11-29. They are single runs: the times of small cases include a process's
-start-up, and the reference ran with host sampling, which is slower than its best configuration.
+`7aa9070`, on 2026-11-29. They are single runs, and the times of small cases include a process's
+start-up. The reference's Rosenbrock d = 10 run is fully on the GPU; its Wave d = 10 and m = 50 runs
+were made before `cupy_compat.py` existed, with host sampling, and are kept under `reference/`.

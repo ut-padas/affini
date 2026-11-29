@@ -491,7 +491,7 @@ def level_sizes(log: Path) -> tuple[list[int], float]:
     return nodes, (float(found[-1][1]) - float(found[0][1])) if found else 0.0
 
 
-def art_settings(by_key: dict[str, dict]) -> dict | None:
+def art_settings(by_key: dict[str, dict], ram_gib: float) -> dict | None:
     """
     Our ART at the reference ART's defaults beside the study's record of the same case, the two
     reruns at the study's settings, and the reference's tree depth by depth beside ours.
@@ -522,12 +522,16 @@ def art_settings(by_key: dict[str, dict]) -> dict | None:
         else:
             rows.append(row)
     rows.sort(key=lambda r: r["sort"])
+    # the reference's runs: fully on the GPU where one exists (reference_gpu), else with host sampling
+    runs_ref = {}
+    for folder, on_gpu in (("reference", False), ("reference_gpu", True)):
+        for f in sorted((SETTINGS / folder).glob("ref_*.json")):
+            r = json.loads(f.read_text())
+            runs_ref[tuple(r["case"][:6])] = (r, on_gpu)
     growth = []
-    for f in sorted((SETTINGS / "reference").glob("ref_*.json")):
-        r = json.loads(f.read_text())
-        function, d, t, degree, m, iters = r["case"][:6]
+    for (function, d, t, degree, m, iters), (r, on_gpu) in sorted(runs_ref.items(), key=lambda kv: (str(kv[0][0]), kv[0][4])):
         if not r["nodes_prepared_by_depth"]:
-            growth.append({"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree,
+            growth.append({"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree, "gpu": on_gpu,
                            "failure": (r.get("failure") or "").split(":")[0], "depths": []})  # fmt: skip
             continue
         method = "art_affine" if degree == 1 else "art_quadratic"
@@ -539,17 +543,38 @@ def art_settings(by_key: dict[str, dict]) -> dict | None:
         deepest = max(ref)
         prepared = sum(ref.values())
         full = max(k for k in ref if all(ref.get(j) == 2**j for j in range(k + 1)))  # every node split down to here
-        growth.append({"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree,
-                       "depths": [{"depth": k, "reference": grouped(ref[k]) + ("+" if k == deepest else ""),
-                                   "ours": grouped(ours[k]) if k < len(ours) else MISSING} for k in range(10, deepest + 1)],
-                       "ours_last": {"depth": len(ours) - 1, "nodes": grouped(ours[-1]), "total": f"{sum(ours) / 1e6:.0f}",
-                                     "rate": grouped(sum(ours) / span) if span else MISSING,
-                                     "days": f"{sum(ours) / (prepared / r['elapsed_s']) / 86400:.0f}"} if ours else None,
-                       "full_binary_to": full,
-                       "elapsed": seconds(r["elapsed_s"]), "prepared": grouped(prepared),
-                       "rate": f'{prepared / r["elapsed_s"]:.0f}', "kib_per_node": f'{r["rss_gib"] * 2**20 / prepared:.0f}',
-                       "gib": f'{r["rss_gib"]:.1f}'})  # fmt: skip
-    return {"rows": rows, "controls": controls, "controls_same": all(c["same"] for c in controls), "growth": growth}
+        entry = {"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree, "gpu": on_gpu,
+                 "ref": ref, "ours": ours, "deepest": deepest, "full_binary_to": full,
+                 "elapsed": seconds(r["elapsed_s"]), "prepared": grouped(prepared), "gib": f'{r["rss_gib"]:.1f}',
+                 "rate": grouped(prepared / r["elapsed_s"]), "kib_per_node": f'{r["rss_gib"] * 2**20 / prepared:.0f}',
+                 "ours_last": {"depth": len(ours) - 1, "nodes": grouped(ours[-1]), "total": f"{sum(ours) / 1e6:.0f}",
+                               "rate": grouped(sum(ours) / span) if span else MISSING} if ours else None}  # fmt: skip
+        if ours and deepest - 1 < len(ours):  # how much wider than ours at its last complete depth
+            entry["wider"] = {"depth": deepest - 1, "times": f"{ref[deepest - 1] / ours[deepest - 1]:.1f}"}
+        if on_gpu and deepest >= 3:
+            # where its memory reaches the study's budget (90% of the node's RAM), at its measured memory per node,
+            # with each later depth growing as the last complete one did
+            budget = 0.9 * ram_gib
+            at_budget = budget * prepared / r["rss_gib"]
+            ratio = ref[deepest - 1] / ref[deepest - 2]
+            total, k, width = sum(v for j, v in ref.items() if j < deepest), deepest - 1, ref[deepest - 1]
+            while total < at_budget:
+                k, width = k + 1, width * ratio
+                total += width
+            entry["budget"] = {"gib": f"{budget:.0f}", "nodes": f"{at_budget / 1e6:.1f}", "depth": k}
+        growth.append(entry)
+    # one table of the tree's width by depth, a reference column and an ours column per case
+    shown = [g for g in growth if g.get("ref") and g["m"] == 10]
+    last = max((g["deepest"] for g in shown), default=0)
+    table = {"cases": [{"problem": g["problem"], "tol": g["tol"], "gpu": g["gpu"]} for g in shown],
+             "rows": [[str(k)] + [c for g in shown for c in (
+                 grouped(g["ref"][k]) + ("+" if k == g["deepest"] else "") if k in g["ref"] else MISSING,
+                 grouped(g["ours"][k]) if k < len(g["ours"]) else MISSING)] for k in range(10, last + 1)]}  # fmt: skip
+    for g in growth:
+        g.pop("ref", None), g.pop("ours", None)
+        g.setdefault("depths", [1])
+    return {"rows": rows, "controls": controls, "controls_same": all(c["same"] for c in controls), "growth": growth,
+            "table": table}
 
 
 def failures(by_key: dict[str, dict]) -> list[dict]:
@@ -608,7 +633,8 @@ def main() -> None:
     data["figures"] = figures(json.loads((a.data / "tables" / "tables.json").read_text()))
     with (a.data / "cases.csv").open(newline="") as fh:
         by_key = {r["key"]: r for r in csv.DictReader(fh)}
-    data["art_settings"] = art_settings(by_key)
+    ram = max(float(p.get("ram_gib") or 0) for p in json.loads((a.data / "provenance.json").read_text()))
+    data["art_settings"] = art_settings(by_key, ram)
     data["failures"] = failures(by_key)
     OUT.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
     print(f"wrote {OUT}: {data['progress']}")
