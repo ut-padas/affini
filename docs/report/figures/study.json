@@ -4823,5 +4823,1077 @@
     }
    ]
   }
- }
+ },
+ "art_settings": {
+  "rows": [
+   {
+    "sort": [
+     0,
+     10,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Quadratic, $d = 10$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "5 s",
+     "N": "1.42E7",
+     "N_c": "1.26E5",
+     "e": "4.37E-3",
+     "gib": "1.6"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "7 s",
+     "N": "4.31E6",
+     "N_c": "7,734",
+     "e": "2.61E-3",
+     "gib": "1.2"
+    }
+   },
+   {
+    "sort": [
+     1,
+     2,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Gaussian, $d = 2$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.49E4",
+     "N_c": "161",
+     "e": "1.74E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "3 s",
+     "N": "8.99E4",
+     "N_c": "152",
+     "e": "1.86E-3",
+     "gib": "0.9"
+    }
+   },
+   {
+    "sort": [
+     1,
+     2,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Gaussian, $d = 2$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.46E4",
+     "N_c": "47",
+     "e": "1.30E-3",
+     "gib": "0.8"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "8.51E4",
+     "N_c": "50",
+     "e": "1.26E-3",
+     "gib": "0.9"
+    }
+   },
+   {
+    "sort": [
+     1,
+     5,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Gaussian, $d = 5$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "4 s",
+     "N": "1.12E7",
+     "N_c": "1.77E5",
+     "e": "4.32E-4",
+     "gib": "1.3"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "19 s",
+     "N": "8.16E7",
+     "N_c": "2.70E5",
+     "e": "6.88E-5",
+     "gib": "2.6"
+    }
+   },
+   {
+    "sort": [
+     1,
+     5,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Gaussian, $d = 5$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "2.35E6",
+     "N_c": "10,217",
+     "e": "1.10E-4",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "12 s",
+     "N": "1.79E7",
+     "N_c": "16,823",
+     "e": "1.08E-4",
+     "gib": "1.4"
+    }
+   },
+   {
+    "sort": [
+     2,
+     2,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 2$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "1.30E5",
+     "N_c": "2,368",
+     "e": "2.43E-3",
+     "gib": "0.8"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "5 s",
+     "N": "4.59E5",
+     "N_c": "2,866",
+     "e": "2.51E-3",
+     "gib": "0.8"
+    }
+   },
+   {
+    "sort": [
+     2,
+     2,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 2$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.45E4",
+     "N_c": "24",
+     "e": "4.95E-3",
+     "gib": "0.8"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.45E4",
+     "N_c": "19",
+     "e": "4.59E-3",
+     "gib": "0.8"
+    }
+   },
+   {
+    "sort": [
+     2,
+     5,
+     -0.02,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 5$",
+    "tol": "0.02",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "7 s",
+     "N": "3.01E6",
+     "N_c": "14,046",
+     "e": "8.87E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "20 s",
+     "N": "1.09E7",
+     "N_c": "10,328",
+     "e": "6.93E-3",
+     "gib": "1.0"
+    }
+   },
+   {
+    "sort": [
+     2,
+     5,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 5$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "5 s",
+     "N": "1.51E7",
+     "N_c": "71,045",
+     "e": "4.65E-3",
+     "gib": "1.1"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "35 s",
+     "N": "6.75E7",
+     "N_c": "64,176",
+     "e": "3.14E-3",
+     "gib": "1.9"
+    }
+   },
+   {
+    "sort": [
+     2,
+     10,
+     -0.1,
+     "art_affine",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 10$",
+    "tol": "0.1",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "out of host memory",
+     "time": "242 s",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "96.9"
+    },
+    "old": {
+     "outcome": "out of host memory",
+     "time": "10 min",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "85.6"
+    }
+   },
+   {
+    "sort": [
+     2,
+     10,
+     -0.05,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 10$",
+    "tol": "0.05",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "12 min",
+     "N": "1.71E9",
+     "N_c": "2.58E6",
+     "e": "3.09E-2",
+     "gib": "23.1"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "3.6 h",
+     "N": "7.40E9",
+     "N_c": "2.24E6",
+     "e": "2.11E-2",
+     "gib": "76.4"
+    }
+   },
+   {
+    "sort": [
+     3,
+     2,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Wave, $d = 2$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "11 s",
+     "N": "8.46E4",
+     "N_c": "73",
+     "e": "1.87E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "8.47E4",
+     "N_c": "72",
+     "e": "1.77E-3",
+     "gib": "0.9"
+    }
+   },
+   {
+    "sort": [
+     3,
+     2,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Wave, $d = 2$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.46E4",
+     "N_c": "27",
+     "e": "1.42E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "8.46E4",
+     "N_c": "27",
+     "e": "1.38E-3",
+     "gib": "0.8"
+    }
+   },
+   {
+    "sort": [
+     3,
+     5,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Wave, $d = 5$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "2.66E5",
+     "N_c": "1,920",
+     "e": "1.84E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "3 s",
+     "N": "2.17E5",
+     "N_c": "184",
+     "e": "2.18E-3",
+     "gib": "0.9"
+    }
+   },
+   {
+    "sort": [
+     3,
+     5,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Wave, $d = 5$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "2.06E5",
+     "N_c": "215",
+     "e": "9.53E-4",
+     "gib": "0.8"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "2 s",
+     "N": "1.99E5",
+     "N_c": "49",
+     "e": "1.69E-3",
+     "gib": "0.8"
+    }
+   },
+   {
+    "sort": [
+     3,
+     10,
+     -0.05,
+     "art_affine",
+     0
+    ],
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "time limit",
+     "time": "300 s",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "–"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "21 s",
+     "N": "4.81E6",
+     "N_c": "7,535",
+     "e": "8.41E-3",
+     "gib": "1.1"
+    }
+   },
+   {
+    "sort": [
+     3,
+     10,
+     -0.05,
+     "art_affine",
+     2
+    ],
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "method": "ART affine",
+    "seed": 2,
+    "new": {
+     "outcome": "out of host memory",
+     "time": "203 s",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "96.9"
+    },
+    "old": {
+     "outcome": "out of host memory",
+     "time": "14 min",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "93.8"
+    }
+   },
+   {
+    "sort": [
+     3,
+     10,
+     -0.05,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "123 s",
+     "N": "2.79E8",
+     "N_c": "4.21E5",
+     "e": "8.32E-3",
+     "gib": "5.1"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "15 s",
+     "N": "1.24E6",
+     "N_c": "236",
+     "e": "6.45E-3",
+     "gib": "1.1"
+    }
+   },
+   {
+    "sort": [
+     3,
+     10,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Wave, $d = 10$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "time limit",
+     "time": "15 min",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "–"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "30 s",
+     "N": "9.06E6",
+     "N_c": "2,626",
+     "e": "9.72E-4",
+     "gib": "1.1"
+    }
+   },
+   {
+    "sort": [
+     4,
+     5,
+     -0.01,
+     "art_affine",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 5$",
+    "tol": "0.01",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "5 s",
+     "N": "2.13E5",
+     "N_c": "2,254",
+     "e": "9.70E-3",
+     "gib": "0.9"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "4 s",
+     "N": "9.42E5",
+     "N_c": "3,106",
+     "e": "7.93E-3",
+     "gib": "0.9"
+    }
+   },
+   {
+    "sort": [
+     4,
+     5,
+     -0.01,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 5$",
+    "tol": "0.01",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "1 s",
+     "N": "1.86E5",
+     "N_c": "162",
+     "e": "4.50E-3",
+     "gib": "0.8"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "3 s",
+     "N": "1.94E5",
+     "N_c": "130",
+     "e": "4.52E-3",
+     "gib": "0.8"
+    }
+   },
+   {
+    "sort": [
+     4,
+     20,
+     -0.1,
+     "art_affine",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 20$",
+    "tol": "0.1",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "3 s",
+     "N": "1.00E6",
+     "N_c": "478",
+     "e": "4.89E-2",
+     "gib": "1.5"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "8 s",
+     "N": "1.00E6",
+     "N_c": "94",
+     "e": "4.28E-2",
+     "gib": "1.5"
+    }
+   },
+   {
+    "sort": [
+     4,
+     20,
+     -0.1,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 20$",
+    "tol": "0.1",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "4 s",
+     "N": "1.00E6",
+     "N_c": "69",
+     "e": "2.61E-2",
+     "gib": "1.5"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "14 s",
+     "N": "1.00E6",
+     "N_c": "17",
+     "e": "2.50E-2",
+     "gib": "1.7"
+    }
+   },
+   {
+    "sort": [
+     4,
+     80,
+     -0.1,
+     "art_affine",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 80$",
+    "tol": "0.1",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "31 s",
+     "N": "1.70E7",
+     "N_c": "20,952",
+     "e": "1.58E-1",
+     "gib": "6.7"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "29 s",
+     "N": "1.08E6",
+     "N_c": "137",
+     "e": "4.57E-2",
+     "gib": "4.3"
+    }
+   },
+   {
+    "sort": [
+     4,
+     80,
+     -0.1,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Lorenz-96, $d = 80$",
+    "tol": "0.1",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "out of GPU memory",
+     "time": "2 s",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "3.0"
+    },
+    "old": {
+     "outcome": "out of GPU memory",
+     "time": "3 s",
+     "N": "–",
+     "N_c": "–",
+     "e": "–",
+     "gib": "3.0"
+    }
+   }
+  ],
+  "controls": [
+   {
+    "sort": [
+     2,
+     5,
+     -0.02,
+     "art_quadratic",
+     0
+    ],
+    "problem": "Rosenbrock, $d = 5$",
+    "tol": "0.02",
+    "method": "ART quadratic",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "9 s",
+     "N": "1.09E7",
+     "N_c": "10,328",
+     "e": "6.93E-3",
+     "gib": "1.0"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "20 s",
+     "N": "1.09E7",
+     "N_c": "10,328",
+     "e": "6.93E-3",
+     "gib": "1.0"
+    },
+    "same": true
+   },
+   {
+    "sort": [
+     3,
+     10,
+     -0.05,
+     "art_affine",
+     0
+    ],
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "method": "ART affine",
+    "seed": 0,
+    "new": {
+     "outcome": "done",
+     "time": "10 s",
+     "N": "4.81E6",
+     "N_c": "7,535",
+     "e": "8.41E-3",
+     "gib": "1.1"
+    },
+    "old": {
+     "outcome": "done",
+     "time": "21 s",
+     "N": "4.81E6",
+     "N_c": "7,535",
+     "e": "8.41E-3",
+     "gib": "1.1"
+    },
+    "same": true
+   }
+  ],
+  "controls_same": true,
+  "growth": [
+   {
+    "problem": "Lorenz-96, $d = 80$",
+    "tol": "0.1",
+    "m": 10,
+    "degree": 2,
+    "failure": "OutOfMemoryError",
+    "depths": []
+   },
+   {
+    "problem": "Rosenbrock, $d = 10$",
+    "tol": "0.1",
+    "m": 10,
+    "degree": 1,
+    "depths": [
+     {
+      "depth": 10,
+      "reference": "1,024",
+      "ours": "1,018"
+     },
+     {
+      "depth": 11,
+      "reference": "2,048",
+      "ours": "2,020"
+     },
+     {
+      "depth": 12,
+      "reference": "4,096",
+      "ours": "3,928"
+     },
+     {
+      "depth": 13,
+      "reference": "8,182",
+      "ours": "7,486"
+     },
+     {
+      "depth": 14,
+      "reference": "16,322",
+      "ours": "13,676"
+     },
+     {
+      "depth": 15,
+      "reference": "24,326+",
+      "ours": "23,918"
+     }
+    ],
+    "ours_last": {
+     "depth": 33,
+     "nodes": "5,828,078",
+     "total": "32",
+     "rate": "154,955",
+     "days": "6"
+    },
+    "full_binary_to": 12,
+    "elapsed": "15 min",
+    "prepared": "57,021",
+    "rate": "63",
+    "kib_per_node": "33",
+    "gib": "1.8"
+   },
+   {
+    "problem": "Rosenbrock, $d = 10$",
+    "tol": "0.1",
+    "m": 50,
+    "degree": 1,
+    "depths": [
+     {
+      "depth": 10,
+      "reference": "1,024",
+      "ours": "–"
+     },
+     {
+      "depth": 11,
+      "reference": "2,048",
+      "ours": "–"
+     },
+     {
+      "depth": 12,
+      "reference": "4,096",
+      "ours": "–"
+     },
+     {
+      "depth": 13,
+      "reference": "2,889+",
+      "ours": "–"
+     }
+    ],
+    "ours_last": null,
+    "full_binary_to": 12,
+    "elapsed": "15 min",
+    "prepared": "11,080",
+    "rate": "12",
+    "kib_per_node": "117",
+    "gib": "1.2"
+   },
+   {
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "m": 10,
+    "degree": 1,
+    "depths": [
+     {
+      "depth": 10,
+      "reference": "1,024",
+      "ours": "938"
+     },
+     {
+      "depth": 11,
+      "reference": "2,048",
+      "ours": "1,746"
+     },
+     {
+      "depth": 12,
+      "reference": "4,096",
+      "ours": "3,072"
+     },
+     {
+      "depth": 13,
+      "reference": "8,192",
+      "ours": "5,404"
+     },
+     {
+      "depth": 14,
+      "reference": "16,384",
+      "ours": "9,354"
+     },
+     {
+      "depth": 15,
+      "reference": "23,272+",
+      "ours": "16,162"
+     }
+    ],
+    "ours_last": {
+     "depth": 31,
+     "nodes": "5,891,190",
+     "total": "25",
+     "rate": "155,759",
+     "days": "5"
+    },
+    "full_binary_to": 14,
+    "elapsed": "15 min",
+    "prepared": "56,039",
+    "rate": "62",
+    "kib_per_node": "31",
+    "gib": "1.7"
+   },
+   {
+    "problem": "Wave, $d = 10$",
+    "tol": "0.05",
+    "m": 50,
+    "degree": 1,
+    "depths": [
+     {
+      "depth": 10,
+      "reference": "1,024",
+      "ours": "–"
+     },
+     {
+      "depth": 11,
+      "reference": "2,048",
+      "ours": "–"
+     },
+     {
+      "depth": 12,
+      "reference": "4,096",
+      "ours": "–"
+     },
+     {
+      "depth": 13,
+      "reference": "665+",
+      "ours": "–"
+     }
+    ],
+    "ours_last": null,
+    "full_binary_to": 12,
+    "elapsed": "12 min",
+    "prepared": "8,856",
+    "rate": "12",
+    "kib_per_node": "134",
+    "gib": "1.1"
+   }
+  ]
+ },
+ "failures": [
+  {
+   "problem": "Quadratic, $d = 10$",
+   "method": "AFINNI (no Hessian)",
+   "tol": "0.05",
+   "seed": 0,
+   "outcome": "out of host memory",
+   "cause": "next level's queue of 692 million points"
+  },
+  {
+   "problem": "Rosenbrock, $d = 5$",
+   "method": "AFINNI (no Hessian)",
+   "tol": "5E-3",
+   "seed": 0,
+   "outcome": "projected over a limit",
+   "cause": "projected 177 GiB host memory"
+  },
+  {
+   "problem": "Rosenbrock, $d = 5$",
+   "method": "ART affine",
+   "tol": "0.01",
+   "seed": 0,
+   "outcome": "projected over a limit",
+   "cause": "projected 126 GiB host memory"
+  },
+  {
+   "problem": "Rosenbrock, $d = 10$",
+   "method": "AFINNI",
+   "tol": "0.1",
+   "seed": 0,
+   "outcome": "out of host memory",
+   "cause": "next level's queue of 695 million points"
+  },
+  {
+   "problem": "Rosenbrock, $d = 10$",
+   "method": "AFINNI (no Hessian)",
+   "tol": "0.1",
+   "seed": 0,
+   "outcome": "out of host memory",
+   "cause": "next level's queue of 634 million points"
+  },
+  {
+   "problem": "Rosenbrock, $d = 10$",
+   "method": "ART affine",
+   "tol": "0.1",
+   "seed": 0,
+   "outcome": "out of host memory",
+   "cause": "a level of 1.02 billion points, reserved at twice that (152 GiB)"
+  },
+  {
+   "problem": "Rosenbrock, $d = 10$",
+   "method": "ART quadratic",
+   "tol": "0.05",
+   "seed": 1,
+   "outcome": "time limit",
+   "cause": "over the 4 h limit; seed 0 finished in 3.6 h"
+  },
+  {
+   "problem": "Wave, $d = 5$",
+   "method": "AFINNI (no Hessian)",
+   "tol": "0.02",
+   "seed": 0,
+   "outcome": "projected over a limit",
+   "cause": "projected 109 GiB host memory"
+  },
+  {
+   "problem": "Wave, $d = 10$",
+   "method": "AFINNI",
+   "tol": "5E-3",
+   "seed": 0,
+   "outcome": "projected over a limit",
+   "cause": "projected 115 GiB host memory"
+  },
+  {
+   "problem": "Wave, $d = 10$",
+   "method": "AFINNI (no Hessian)",
+   "tol": "0.1",
+   "seed": 0,
+   "outcome": "out of host memory",
+   "cause": "next level's queue of 640 million points"
+  },
+  {
+   "problem": "Wave, $d = 10$",
+   "method": "ART affine",
+   "tol": "0.05",
+   "seed": 2,
+   "outcome": "out of host memory",
+   "cause": "a level of 1.03 billion points, reserved at twice that (153 GiB)"
+  },
+  {
+   "problem": "Lorenz-96, $d = 80$",
+   "method": "ART quadratic",
+   "tol": "0.1",
+   "seed": 0,
+   "outcome": "out of GPU memory",
+   "cause": "one allocation of 172 GB at the root's fit"
+  }
+ ]
 }

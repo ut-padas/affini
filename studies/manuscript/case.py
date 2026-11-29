@@ -162,9 +162,13 @@ def train_once(case, X, Y, f, g, atol, rtol, domain: tuple[float, float]):
             max_levels=1000, q_reg=1e-6, sampling_method="convex_combination",
         )  # fmt: skip
     else:  # one box root over the function's domain, nodes topped up by ARTSettings.sample_multiplier
+        from src.config import ARTSettings
+
         d = case["d"]
+        # a case may override ARTSettings fields ("art": {"sample_multiplier": 10, ...}); the study's own cases do not
         config = TrainingConfig(**common, algorithm="art", domain=((domain[0],) * d, (domain[1],) * d),
-                                local_model=ART_METHODS[method], max_levels=ART_MAX_LEVELS)  # fmt: skip
+                                local_model=ART_METHODS[method], max_levels=ART_MAX_LEVELS,
+                                art=ARTSettings(**case["art"]) if case.get("art") else None)  # fmt: skip
     surrogate = AdaptiveSurrogate()
     t = time.perf_counter()
     surrogate.train(X, config, Evaluator(f_fn=f, g_fn=g if case["mode"] == "exact_gradient" else None), Y_train=Y)

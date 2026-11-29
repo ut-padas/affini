@@ -456,6 +456,149 @@ def figures(built: dict) -> dict:
             "afinni_growth": f"{afinni[ds[-1]] / afinni[ds[0]]:,.0f}", "dims": [ds[0], ds[-1]], "gaussian": gaussian}
 
 
+# ----------------------------------------------------------------------------- ART settings and failures
+SETTINGS = ROOT / "studies" / "manuscript" / "output" / "art_settings"  # art_settings/run.sh writes here
+EXHAUSTED_TIME = {"timeout"}
+
+
+def problem(f: str, d) -> str:
+    return f"{spec.FUNCTIONS[f].name}, $d = {int(float(d))}$"
+
+
+def outcome(status: str, failure: str | None) -> str:
+    if status == "done":
+        return "done"
+    return {"host_memory_guard": "out of host memory", "device_out_of_memory": "out of GPU memory",
+            "killed": "out of host memory", "timeout": "time limit"}.get(failure or "", "failed")  # fmt: skip
+
+
+def seconds(x) -> str:
+    x = number(x)
+    if x is None:
+        return MISSING
+    return f"{x:.0f} s" if x < 600 else f"{x / 60:.0f} min" if x < 7200 else f"{x / 3600:.1f} h"
+
+
+def level_sizes(log: Path) -> tuple[list[int], float]:
+    """
+    The nodes of each level our ART started, and the seconds between the first and the last level,
+    from the LEVEL lines its log prints (art_settings/ours.py).
+    """
+    import re
+
+    found = re.findall(r"LEVEL nodes ([\d,]+) .*? t ([\d.]+)", log.read_text()) if log.exists() else []
+    nodes = [int(n.replace(",", "")) for n, _ in found]
+    return nodes, (float(found[-1][1]) - float(found[0][1])) if found else 0.0
+
+
+def art_settings(by_key: dict[str, dict]) -> dict | None:
+    """
+    Our ART at the reference ART's defaults beside the study's record of the same case, the two
+    reruns at the study's settings, and the reference's tree depth by depth beside ours.
+    """
+    if not (SETTINGS / "ours").is_dir():
+        return None
+    runs = {f.stem: json.loads(f.read_text()) for f in sorted((SETTINGS / "ours").glob("*.json"))}
+    rows, controls = [], []
+    order = list(spec.FUNCTIONS)
+    for key, r in runs.items():
+        base_key, _, setting = key.rpartition("_m")
+        b = by_key.get(base_key, {})
+        c = r["case"]
+        e = ((r.get("exact") or {}).get("all") or {}).get("l2_rel_error")
+        new = {"outcome": outcome(r["status"], (r.get("failure") or {}).get("class")), "time": seconds(r.get("wall_s")),
+               "N": sci(number(r.get("N"))), "N_c": count(number(r.get("N_c"))), "e": sci(number(e)),
+               "gib": f'{r["memory"]["host_peak_gib"]:.1f}' if r.get("memory") else MISSING}  # fmt: skip
+        old = {"outcome": outcome(b.get("status", ""), b.get("failure")), "time": seconds(b.get("wall_s")),
+               "N": sci(number(b.get("N"))), "N_c": count(number(b.get("N_c"))), "e": sci(number(b.get("exact.e"))),
+               "gib": f'{number(b.get("host_peak_gib")):.1f}' if number(b.get("host_peak_gib")) else MISSING}  # fmt: skip
+        row = {"sort": (order.index(c["function"]), int(c["d"]), -float(c["tol"]), c["method"], int(c["seed"])),
+               "problem": problem(c["function"], c["d"]), "tol": tol(float(c["tol"])), "method": METHODS[c["method"]],
+               "seed": int(c["seed"]), "new": new, "old": old}  # fmt: skip
+        if setting.startswith("50_"):
+            row["same"] = (r.get("N"), r.get("N_c")) == (number(b.get("N")) and int(number(b.get("N"))),
+                                                         number(b.get("N_c")) and int(number(b.get("N_c"))))  # fmt: skip
+            controls.append(row)
+        else:
+            rows.append(row)
+    rows.sort(key=lambda r: r["sort"])
+    growth = []
+    for f in sorted((SETTINGS / "reference").glob("ref_*.json")):
+        r = json.loads(f.read_text())
+        function, d, t, degree, m, iters = r["case"][:6]
+        if not r["nodes_prepared_by_depth"]:
+            growth.append({"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree,
+                           "failure": (r.get("failure") or "").split(":")[0], "depths": []})  # fmt: skip
+            continue
+        method = "art_affine" if degree == 1 else "art_quadratic"
+        # our run of the same case and settings that ran out of memory (another seed if seed 0 did not)
+        ours, span = next((level_sizes(SETTINGS / "logs" / f"{k}.log") for k in runs
+                           if k.startswith(f"{function}_d{d}_tol{t:g}_{method}_") and k.endswith(f"_m{m}_it{iters}")
+                           and (runs[k].get("failure") or {}).get("class") in EXHAUSTED_MEMORY), ([], 0.0))  # fmt: skip
+        ref = {int(k): v for k, v in r["nodes_prepared_by_depth"].items()}
+        deepest = max(ref)
+        prepared = sum(ref.values())
+        full = max(k for k in ref if all(ref.get(j) == 2**j for j in range(k + 1)))  # every node split down to here
+        growth.append({"problem": problem(function, d), "tol": tol(float(t)), "m": m, "degree": degree,
+                       "depths": [{"depth": k, "reference": grouped(ref[k]) + ("+" if k == deepest else ""),
+                                   "ours": grouped(ours[k]) if k < len(ours) else MISSING} for k in range(10, deepest + 1)],
+                       "ours_last": {"depth": len(ours) - 1, "nodes": grouped(ours[-1]), "total": f"{sum(ours) / 1e6:.0f}",
+                                     "rate": grouped(sum(ours) / span) if span else MISSING,
+                                     "days": f"{sum(ours) / (prepared / r['elapsed_s']) / 86400:.0f}"} if ours else None,
+                       "full_binary_to": full,
+                       "elapsed": seconds(r["elapsed_s"]), "prepared": grouped(prepared),
+                       "rate": f'{prepared / r["elapsed_s"]:.0f}', "kib_per_node": f'{r["rss_gib"] * 2**20 / prepared:.0f}',
+                       "gib": f'{r["rss_gib"]:.1f}'})  # fmt: skip
+    return {"rows": rows, "controls": controls, "controls_same": all(c["same"] for c in controls), "growth": growth}
+
+
+def failures(by_key: dict[str, dict]) -> list[dict]:
+    """
+    The convergence, dimension and absolute-tolerance series that did not finish everywhere, each at
+    the first tolerance and seed that failed or was projected over a limit, with the record's cause.
+    """
+    import re
+
+    first: dict[tuple, dict] = {}
+    for c in spec.cases():
+        if not set(c.experiments) & {"convergence", "dimension", "absolute"}:
+            continue
+        r = by_key.get(c.key)
+        if not r or r["status"] not in ("failed", "skipped") or "ended with" in (r.get("reason") or ""):
+            continue  # the runner's cascade (a looser tolerance or another seed failed) is not a cause of its own
+        k = (c.function, c.d, c.mode, c.method)
+        if k not in first or (-(c.tol or 0), c.seed) < (-(first[k]["case"].tol or 0), first[k]["case"].seed):
+            first[k] = {"case": c, "record": r}
+    out = []
+    for (f, d, mode, method), x in sorted(first.items(), key=lambda kv: (list(spec.FUNCTIONS).index(kv[0][0]), kv[0][1],
+                                                                       kv[0][3], kv[0][2])):  # fmt: skip
+        c, r = x["case"], x["record"]
+        msg = r.get("reason") or ""
+        if r["status"] == "skipped":
+            what, cause = "projected over a limit", msg.split(", over")[0]
+        elif r.get("failure") == "host_memory_guard" and "next level's queue" in msg:
+            pts = int(re.search(r"\(([\d,]+) points\)", msg).group(1).replace(",", ""))
+            what, cause = "out of host memory", f"next level's queue of {pts / 1e6:,.0f} million points"
+        elif r.get("failure") == "host_memory_guard" and "Unable to allocate" in msg:
+            gib, rows_ = re.search(r"allocate ([\d.]+) GiB for an array with shape \((\d+),", msg).groups()
+            what, cause = "out of host memory", f"a level of {int(rows_) / 2e9:.2f} billion points, reserved at twice that ({float(gib):.0f} GiB)"
+        elif r.get("failure") == "device_out_of_memory":
+            b = int(re.search(r"allocating ([\d,]+) bytes", msg).group(1).replace(",", ""))
+            what, cause = "out of GPU memory", f"one allocation of {b / 1e9:.0f} GB at the root's fit"
+        elif r.get("failure") in EXHAUSTED_TIME:
+            other = [by_key[o.key] for o in spec.cases() if o.series == c.series and o.tol == c.tol and o.key in by_key
+                     and by_key[o.key]["status"] == "done"]  # fmt: skip
+            what = "time limit"
+            cause = (f"over the 4 h limit; seed {other[0]['seed']} finished in {seconds(other[0]['wall_s'])}" if other
+                     else "over the 4 h limit per case")  # fmt: skip
+        else:
+            what, cause = outcome(r["status"], r.get("failure")), msg[:80]
+        out.append({"problem": problem(f, d), "method": METHODS[method] + (" (no Hessian)" if mode == "no_hessian" else ""),
+                    "tol": tol(c.tol) if c.tol is not None else f"$a_\"tol\"$ {c.atol:g}", "seed": c.seed,
+                    "outcome": what, "cause": cause})  # fmt: skip
+    return out
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--data", type=Path, default=ROOT / "studies" / "manuscript" / "output" / "data",
@@ -463,6 +606,10 @@ def main() -> None:
     a = parser.parse_args()
     data = build(a.data)
     data["figures"] = figures(json.loads((a.data / "tables" / "tables.json").read_text()))
+    with (a.data / "cases.csv").open(newline="") as fh:
+        by_key = {r["key"]: r for r in csv.DictReader(fh)}
+    data["art_settings"] = art_settings(by_key)
+    data["failures"] = failures(by_key)
     OUT.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
     print(f"wrote {OUT}: {data['progress']}")
 

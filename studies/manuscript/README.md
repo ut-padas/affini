@@ -94,7 +94,10 @@ study specifies: a row whose cases have not finished says why (not finished yet,
 time, or skipped by the projection), so the appendix can be rebuilt while the study runs. It also
 draws the appendix's three result figures (`docs/report/figures/study-*.svg`): error against
 evaluations for every convergence problem, cost against dimension, and AFINNI's candidate search
-against its exact search where they disagree.
+against its exact search where they disagree. When `studies/manuscript/output/art_settings/` holds
+the runs of `art_settings/` (ART at the reference ART's current defaults, and the reference ART on
+the cases that ran out of memory; see its README), it also writes the tables of Appendix A's "ART with
+fewer points per node" and "Why some runs did not finish".
 
 ## Machine profiles
 

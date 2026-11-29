@@ -2554,6 +2554,160 @@ the exact search. ART needs no such table, because it routes each query to one l
 
 #for t in st.tables.filter(t => t.key.ends-with("-search")) [#st-table(t) #label("tab:study-" + t.key)]
 
+#let sa = st.art_settings
+#if sa != none [
+== ART with fewer points per node <sec:study-art-settings>
+
+The reference ART's current defaults fit each node on $n = ceil(m p)$ points with $m = 10$, and stop
+its soft search after 20 steps. The study ran ART with $m = 50$ and 200 steps, the reference's
+earlier defaults (@tab:settings-art). To see what the current defaults change, and whether they let
+the failed cases finish, ART ran the study's cases again with $m = 10$ and 20 steps, on the same
+samples, tolerance rule and test points as the study's records (@tab:study-art-settings).
+#if sa.controls_same [Two cases run again at the study's settings reproduced their records'
+evaluations and leaves exactly, so each pair of columns compares like with like.]
+
+#figure(kind: table, caption: brief([ART at the reference's current defaults],
+  [ART with $m = 10$ points per coefficient and 20 soft-search steps (the reference ART's current
+  defaults) beside the study's record of the same case, with $m = 50$ and 200 steps. Seed 0, apart
+  from the Wave case whose seed 2 ran out of memory in the study. A run that did not finish gives its
+  outcome and how long it ran; its other cells are "–".]), {
+  set text(7.5pt)
+  let cell(x) = if x.outcome == "done" { x.time } else { text(fill: luma(90))[#emph(x.outcome), #x.time] }
+  table(
+    columns: (auto, auto, auto, 1fr, 1fr, auto, auto, auto, auto, auto, auto),
+    inset: (x: 3pt, y: 2.4pt),
+    align: (x, y) => if x < 3 { left + horizon } else { center + horizon },
+    stroke: none,
+    table.header(
+      table.cell(rowspan: 2)[Problem], table.cell(rowspan: 2)[tol], table.cell(rowspan: 2)[Method],
+      table.cell(colspan: 2)[Time], table.cell(colspan: 2)[$N_c$], table.cell(colspan: 2)[$N$],
+      table.cell(colspan: 2)[$e$],
+      ..range(4).map(_ => ([$m = 10$], [$m = 50$])).flatten(),
+      table.hline(stroke: 0.6pt),
+    ),
+    ..sa.rows.map(r => (
+      eval(r.problem, mode: "markup") + if r.seed != 0 [, seed #r.seed], r.tol, r.method,
+      cell(r.new), cell(r.old), r.new.N_c, r.old.N_c, r.new.N, r.old.N, r.new.e, r.old.e,
+    )).flatten(),
+    table.hline(stroke: 0.6pt),
+  )
+}) <tab:study-art-settings>
+
+The current defaults help some cases and hurt others:
+- At $d = 2$ the two settings build nearly the same trees, with the same error, in seconds.
+- On several problems in five and ten dimensions the current defaults need fewer evaluations and
+  less time, at a higher error. The clearest is Rosenbrock at $d = 10$ with quadratic leaves at
+  tol 0.05, the case that took longest in the study.
+- On most problems at $d = 10$ the tree grows instead, by one to three orders of magnitude, and two
+  Wave cases that finished in seconds at $m = 50$ reach their time caps.
+- Both cases that ran out of memory at $m = 50$ run out of memory again, and sooner.
+
+Fewer points per node make each node cheaper, but each fit then rests on fewer points and each split
+on a shorter search. The likely cause of the growth is that a plane chosen from fewer points, in
+fewer steps, lowers the children's error less, so more nodes fail the tolerance test at each level,
+and in ten dimensions the tree widens faster than the cheaper nodes save. Where the tree does not
+widen, the cheaper nodes show as fewer evaluations, and the error rises because each leaf is
+accepted on fewer points. The runs change both settings at once, so they do not separate the two
+causes.
+
+== Why some runs did not finish <sec:study-failures>
+
+The result tables mark a row whose runs did not finish with the reason. @tab:study-failures lists
+each series that failed or was projected over a limit, at its first tolerance and seed, with the
+cause that its record gives. After such a failure the runner skips the case's other seeds and its
+tighter tolerances (@sec:study-reproduce), which accounts for the rest of the missing rows.
+
+#figure(kind: table, caption: brief([The runs that did not finish, and why],
+  [Every series of the convergence, dimension and absolute-tolerance experiments that ran out of
+  memory or time, or was projected over the machine's limits, at the first tolerance and seed where
+  it happened, with the cause from its record. The memory budget is 90% of the node's RAM, and the
+  time limit 4 h per case.]), {
+  set text(8pt)
+  table(
+    columns: (auto, auto, auto, auto, 1fr),
+    inset: (x: 4pt, y: 3pt),
+    align: left + horizon,
+    table.header[Problem][Method][tol (seed)][Outcome][Cause],
+    ..st.failures.map(f => (eval(f.problem, mode: "markup"), f.method, [#eval(f.tol, mode: "markup") (#f.seed)],
+      f.outcome, f.cause)).flatten(),
+  )
+}) <tab:study-failures>
+
+Three mechanisms account for these failures.
+
+*AFINNI's queue.* Every rejected cluster is topped up to $2 M$ points before it is cut, and $M$
+grows as $1.3^d$ (@tab:sizes). On Rosenbrock and Wave at $d = 10$ nearly every cluster is rejected,
+so each level's queue roughly doubles, and within seconds the next queue needs more memory than the
+node has. The memory guard then stops the run and reports the queue's size, and @sec:apx-memory
+derives the growth. Without Hessian-informed splits the clusters are cut less well, so the same
+happens at looser tolerances.
+
+*ART's level buffer.* ART's tree roughly doubles in width per level until its leaves meet the
+tolerance, and the engine holds a whole level in host memory: the level's nodes with their points,
+and a buffer for the next level reserved at twice the level's points (`src/engine/refinement.py`).
+The two affine runs stopped at a level of about a billion points, where that reservation alone
+exceeds the node's memory. Without the reservation, the next level would still need about as much
+memory again, so the reservation brings the failure forward by about one level.
+
+*The GPU sums of a large quadratic leaf.* At Lorenz-96 with $d = 80$, a quadratic leaf has
+$(d + 1)(d + 2) slash 2 = #((80 + 1) * (80 + 2) / 2)$ coefficients. The GPU's reproducible sum keeps
+one partial Gram matrix for every 256 rows (`SEGMENT_CHUNK`), so the root's fit on the $10^6$ points
+of the initial sample needs a partial-sum buffer far larger than the
+#calc.round((80 + 1) * (80 + 2) / 2 * (80 + 1) * (80 + 2) / 2 * 8 / 1e6) MB of the Gram matrix itself.
+This is a limit of how the sum is implemented: a sum that reduces its chunks in stages would fit.
+
+#let sg = sa.growth.filter(g => g.depths.len() > 0 and g.m == 10)
+#let sg50 = sa.growth.filter(g => g.depths.len() > 0 and g.m == 50)
+#let sgpu = sa.growth.filter(g => g.depths.len() == 0)
+*The method, or this library's engine?* The reference ART ran on the cases where ours ran out of
+memory, with the same functions, domains, tolerance rule and test points and with $m = 10$
+(@tab:study-growth). #if sgpu.len() > 0 [It also ran out of GPU memory on Lorenz-96 at $d = 80$ with
+quadratic leaves, from its own root of $10 p = #(10 * (80 + 1) * (80 + 2) / 2)$ points.]
+
+#figure(kind: table, caption: brief([Tree width by depth: the reference ART and ours],
+  [Nodes at each depth of the tree, for the reference ART and for this library's ART, with $m = 10$
+  and 20 soft-search steps on the two cases where ours ran out of memory. The reference's last depth
+  was still being processed when its time cap stopped it ("+").]), {
+  set text(8pt)
+  table(
+    columns: (auto,) + (1fr,) * (2 * sg.len()),
+    inset: (x: 6pt, y: 3pt),
+    align: center + horizon,
+    table.header(
+      table.cell(rowspan: 2)[Depth],
+      ..sg.map(g => table.cell(colspan: 2)[#eval(g.problem, mode: "markup"), tol #g.tol]),
+      ..sg.map(_ => ([reference], [ours])).flatten(),
+    ),
+    ..range(sg.first().depths.len()).map(i => (
+      str(sg.first().depths.at(i).depth),
+      ..sg.map(g => (g.depths.at(i).reference, g.depths.at(i).ours)).flatten(),
+    )).flatten(),
+    table.cell(colspan: 1 + 2 * sg.len(), align: left)[_Ours ran out of memory at_ #sg.map(g =>
+      [depth #g.ours_last.depth, #g.ours_last.nodes nodes (#eval(g.problem, mode: "markup"))]).join(", ")],
+  )
+}) <tab:study-growth>
+
+#let by-problem(gs, f) = gs.map(g => [#f(g) on #g.problem.split(",").first()]).join(" and ")
+At every depth it reached, the reference's tree is at least as wide as ours: it splits every node
+down to depth #by-problem(sg, g => g.full_binary_to), and with the study's settings, $m = 50$ and 200
+steps, down to depth #by-problem(sg50, g => g.full_binary_to). It is far slower, though: with its GPU
+optimizer and host sampling it prepares about #sg.first().rate nodes per second, against our
+#sg.first().ours_last.rate. Our trees held #by-problem(sg, g => [#g.ours_last.total million nodes])
+when they ran out of memory. At its measured rate the reference would need about
+#by-problem(sg, g => [#g.ours_last.days days]) to build trees that size, and at its measured
+#by-problem(sg, g => [#g.kib_per_node KiB per node]), such a tree needs several times the node's
+memory. The failures therefore come from how fast the method's tree grows at these
+tolerances. Our engine's level buffer and per-chunk sums move the limit by about one level, and do
+not remove it.
+
+#pitfall(title: [An exploration, not part of the study])[
+  The runs of this section and the last are single seeds, outside the study's specification. The
+  reference ran slower than its fastest configuration, because its GPU sampler needs headers that
+  the CuPy build used here lacks. `studies/manuscript/art_settings/README.md` gives the scripts, the
+  commits and how to run them again.
+]
+]
+
 #pagebreak(weak: true)
 
 = Sanity check: the overhauled code against the manuscript <sec:manuscript-tables>

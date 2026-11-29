@@ -74,6 +74,14 @@ def test_an_art_case_routes_every_test_point_and_records_its_leaves(tmp_path):
         assert sum(r["art"]["terminal_reasons"].values()) == r["N_c"] and 0.0 <= r["art"]["p_unaccepted"] <= 100.0
 
 
+def test_an_art_case_takes_artsettings_overrides(tmp_path):
+    case = spec.Case("rosenbrock", 2, "hessian", 0, **TINY, tol=0.05, method="art_affine", experiments=("convergence",)).as_dict()
+    default = run_case(case, tmp_path / "default.json", n_test=1000)
+    fewer = run_case({**case, "art": {"sample_multiplier": 10, "soft_iters": 20}}, tmp_path / "fewer.json", n_test=1000)
+    assert default["status"] == fewer["status"] == "done"
+    assert (fewer["N"], fewer["N_c"]) != (default["N"], default["N_c"])  # fewer points per node build another tree
+
+
 def test_a_failing_case_writes_its_failure_class_without_this_machines_paths(tmp_path):
     case = spec.Case("nonexistent", 2, "hessian", 0, **TINY, tol=0.1)
     r = run_case(case.as_dict(), tmp_path / "x.json", n_test=100)
