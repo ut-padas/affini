@@ -398,9 +398,9 @@ class QuadraticLSQModel(LocalModel):
         return xp.einsum("...fp,...p->...f", params["coef"][cluster_ids], Phi)
 
 
-# Kernels of KRREnrichedModel, as functions of q = (x - y)^T T (x - y), the squared distance in the
-# leaf's trust metric (T scaled so the leaf's farthest point from its centroid has q = 1). finalize
-# fits with these; prediction evaluates the same formulas compiled (KRR_KERNEL_IDS).
+# Kernels of KRREnrichedModel, as functions of q = (x - y)^T T (x - y) / length_scale^2, the squared
+# distance in the leaf's trust metric (T scaled so the leaf's farthest point from its centroid is at
+# distance 1). finalize fits with these; prediction evaluates the same formulas compiled (KRR_KERNEL_IDS).
 KRR_KERNELS = {
     "gaussian": lambda q: xp.exp(-0.5 * q),
     "matern32": lambda q: (1.0 + np.sqrt(3.0) * xp.sqrt(q)) * xp.exp(-np.sqrt(3.0) * xp.sqrt(q)),
@@ -498,8 +498,11 @@ class KRREnrichedModel(LocalModel):
     A base model (``fit``, the acceptance test and the splits unchanged) enriched on every deployed
     leaf by restricted kernel ridge regression of its residuals:
     ``f_hat(x) = f_base(x) + sum_j alpha_j k(q(x, z_j))``, with ``p`` centres ``z_j`` drawn
-    uniformly from the leaf's points and ``q`` the squared distance in the leaf's trust metric, so
-    the trust matrix sets the kernel's length scale and orientation (no length-scale setting).
+    uniformly from the leaf's points and ``q = (x - z)^T T (x - z) / length_scale^2`` the squared
+    distance in the leaf's trust metric. The trust matrix ``T`` sets the kernel's orientation and its
+    per-leaf scale, at which the leaf's farthest point from its centroid is at distance 1, and
+    ``length_scale`` multiplies that scale for every leaf alike: at the default 1 the kernel varies
+    little across its own leaf (between two points of the leaf ``q <= 4``).
 
     ``finalize`` fits ``alpha`` on all of the leaf's points (restricted, or subset-of-regressors,
     KRR): ``(Phi^T Phi + ridge n K_zz) alpha = Phi^T r``, with ``Phi`` (n, p) the kernel between the
@@ -522,7 +525,7 @@ class KRREnrichedModel(LocalModel):
     ``p`` slots holding ``alpha = 0``. The centres are each leaf's points ranked by a hash of their
     coordinates (``seed``), so the choice does not depend on the batch, the rank or the call order.
 
-    Columns besides the base model's: ``krr_whiten`` (d, d), ``W`` with ``W^T W = T``, so that
+    Columns besides the base model's: ``krr_whiten`` (d, d), ``W`` with ``W^T W = T / length_scale^2``, so that
     ``q(x, y) = |W x - W y|^2``; ``krr_centers`` (p, d), the centres as ``W z_j``; ``krr_alpha``
     (p, fd); per output, the largest absolute error over the leaf's points of the base model and of
     the deployed model, ``krr_max_abs_before`` and ``krr_max_abs_after`` (fd), and ``krr_active``
@@ -536,7 +539,8 @@ class KRREnrichedModel(LocalModel):
 
     def __init__(self, base: ComponentSpec = None, center_fraction: float = 0.1, n_centers: int | None = None,
                  points_per_feature: float | None = None, ridge: float = 1e-6, kernel: str = "gaussian",
-                 seed: int = 0, fallback: bool = True, target: str = "residuals"):  # fmt: skip
+                 length_scale: float = 1.0, seed: int = 0, fallback: bool = True,
+                 target: str = "residuals"):  # fmt: skip
         if isinstance(base, list):  # a (name, settings) pair read back from JSON
             base = tuple(base)
         self.base_spec = base
@@ -553,7 +557,10 @@ class KRREnrichedModel(LocalModel):
             raise ValueError(f"target must be one of {KRR_TARGETS}; got {target!r}.")
         if not ridge > 0:
             raise ValueError(f"ridge must be > 0; got {ridge!r}.")
+        if not (length_scale > 0 and np.isfinite(length_scale)):
+            raise ValueError(f"length_scale must be finite and > 0; got {length_scale!r}.")
         self.center_fraction, self.ridge, self.kernel, self.seed = float(center_fraction), float(ridge), kernel, int(seed)
+        self.length_scale = float(length_scale)
         self.fallback, self.target = bool(fallback), target
         self.n_centers = None if n_centers is None else int(n_centers)
         self.points_per_feature = None if points_per_feature is None else float(points_per_feature)
@@ -566,7 +573,8 @@ class KRREnrichedModel(LocalModel):
     def settings(self):
         return {"base": (self.base.name, self.base.settings()), "center_fraction": self.center_fraction,
                 "n_centers": self.n_centers, "points_per_feature": self.points_per_feature, "ridge": self.ridge,
-                "kernel": self.kernel, "seed": self.seed, "fallback": self.fallback, "target": self.target}  # fmt: skip
+                "kernel": self.kernel, "length_scale": self.length_scale, "seed": self.seed,
+                "fallback": self.fallback, "target": self.target}  # fmt: skip
 
     def centers(self, d: int) -> int:
         """``p``, the centres per leaf (see the class docstring)."""
@@ -600,9 +608,10 @@ class KRREnrichedModel(LocalModel):
         p = self.centers(d)
         base_params = {**params, **base_final, "centroids": data.centroids, "f": data.f_c}
         R = data.F - self.base.evaluate(base_params, data.X, data.labels)  # (N, fd) the base model's residuals
-        # W = Lambda^1/2 V^T from T = V Lambda V^T, so (x - y)^T T (x - y) = |W x - W y|^2.
+        # W = Lambda^1/2 V^T / length_scale from T = V Lambda V^T, so q(x, y) = |W x - W y|^2. Prediction
+        # reads only W and the whitened centres, so the length scale needs nothing at inference.
         lam, V = xp.linalg.eigh(data.trust_matrix)
-        W = xp.sqrt(xp.maximum(lam, 0.0))[:, :, None] * xp.swapaxes(V, 1, 2)
+        W = (xp.sqrt(xp.maximum(lam, 0.0)) / self.length_scale)[:, :, None] * xp.swapaxes(V, 1, 2)
         # Centres: each leaf's first p points in the order of a hash of their coordinates.
         bits = xp.ascontiguousarray(data.X).view(xp.uint64)
         h = xp.full(N, (self.seed * GOLDEN + 1) % 2**64, dtype=xp.uint64)

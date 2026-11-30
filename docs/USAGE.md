@@ -533,14 +533,17 @@ by name receive matching configuration values (`min_pts_per_cluster`, `atol`/`rt
 `local_model="krr_enriched"` (`KRREnrichedModel`) keeps a base model's fit, acceptance test
 and splits, so the tree is the base model's, and adds on every deployed leaf a restricted
 kernel ridge regression of the base model's residuals:
-`f_hat(x) = f_base(x) + sum_j alpha_j k((x - z_j)^T T (x - z_j))`. The `p` centres `z_j` are
-drawn uniformly from the leaf's points, and `T` is the leaf's trust matrix, so the kernel's
-length scale and orientation follow the leaf's shape. Both AFINNI and ART use it.
+`f_hat(x) = f_base(x) + sum_j alpha_j k((x - z_j)^T T (x - z_j) / length_scale^2)`. The `p`
+centres `z_j` are drawn uniformly from the leaf's points, and `T` is the leaf's trust matrix, so
+the kernel's orientation and scale follow the leaf's shape: at `length_scale=1` the leaf's
+farthest point from its centroid is one length scale away, and the kernel varies little across
+the leaf. Both AFINNI and ART use it.
 
 ```python
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model="krr_enriched")       # defaults
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model=("krr_enriched", {
     "kernel": "matern52",        # "gaussian" (default), "matern32", "matern52": KRR_KERNELS
+    "length_scale": 0.5,         # in units of the leaf's trust metric; default 1
     "center_fraction": 0.2,      # p = floor(center_fraction * m); default 0.1
     "ridge": 1e-6,               # (Phi^T Phi + ridge * n * K_zz) alpha = Phi^T r
     "base": ("affine_lsq", {}),  # default: the mode's local model

@@ -56,6 +56,23 @@ def test_the_configuration_resolves_the_base_model_and_the_centres_per_leaf():
     assert art.points_per_feature == 50.0 and art.centers(2) == 15  # floor(0.1 * ceil(50 * 3))
     with pytest.raises(ValueError, match="kernel"):
         KRREnrichedModel(kernel="no_such_kernel")
+    for bad in (0.0, -1.0, float("inf"), float("nan")):
+        with pytest.raises(ValueError, match="length_scale"):
+            KRREnrichedModel(length_scale=bad)
+
+
+def test_the_length_scale_divides_the_trust_metric_and_keeps_the_tree():
+    base, wide, narrow = train("krr_enriched"), train(("krr_enriched", {"length_scale": 1.0})), train(
+        ("krr_enriched", {"length_scale": 0.25}))  # fmt: skip
+    for name in ("krr_alpha", "krr_centers", "krr_whiten"):  # 1 is the default, to the bit
+        np.testing.assert_array_equal(host(wide.leaf_params[name]), host(base.leaf_params[name]))
+    assert narrow.N_src == base.N_src
+    np.testing.assert_array_equal(host(narrow.X_src), host(base.X_src))
+    W, T = host(narrow.leaf_params["krr_whiten"]), host(narrow.trust_matrices_src)
+    np.testing.assert_allclose(np.swapaxes(W, 1, 2) @ W, T / 0.25**2, rtol=1e-10, atol=1e-12 * np.abs(T).max() / 0.25**2)
+    np.testing.assert_allclose(host(narrow.leaf_params["krr_centers"]), 4.0 * host(base.leaf_params["krr_centers"]),
+                               rtol=1e-12, atol=1e-12 * np.abs(host(base.leaf_params["krr_centers"])).max())  # fmt: skip
+    assert not np.array_equal(host(narrow.leaf_params["krr_alpha"]), host(base.leaf_params["krr_alpha"]))
 
 
 def test_saved_models_predict_the_same_after_loading(tmp_path):
