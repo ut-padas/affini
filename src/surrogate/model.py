@@ -75,7 +75,11 @@ def _collective(what: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     return decorate
 
 
-ROUTE_CHUNK = 5000  # GPU: queries per routed chunk (ART); routing gathers only (d + 1) per query and level
+# GPU: each routed chunk pays a fixed cost in kernel launches and host synchronisation (about
+# 0.2 ms on a GH200), so chunks are large; 10M queries in chunks of 5,000 took 40x longer than in
+# one chunk. Routing and the one-leaf-per-query evaluation are per query, so the chunk size never
+# changes a prediction.
+ROUTE_CHUNK = 1 << 20
 # CPU: the compiled walk starts a parallel region per chunk, so routed chunks are as large as the
 # leaf evaluation's per-query gather of the leaf's parameters allows within LEAF_GATHER_BYTES.
 ROUTE_CPU_CHUNK = 1 << 17
