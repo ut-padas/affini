@@ -104,6 +104,9 @@ class LocalModel(ABC):
     # Whether deploy_leaves re-tests a leaf with its finalized model and splits it if that fails.
     # Off for a model whose finalize only fits what fit left over (KRREnrichedModel).
     retest_after_finalize: bool = True
+    # Whether ``fit`` is a least-squares fit in one basis, linear in ``F`` and output by output, so that
+    # fitting it to a matrix of columns projects them onto the basis (KRREnrichedModel's joint target).
+    linear_least_squares: bool = False
 
     # ART's split search fits children in ``features``; True means they need
     # node-centred, radius-scaled coordinates (products of raw coordinates in a small deep
@@ -135,7 +138,8 @@ class LocalModel(ABC):
         Extra parameters of *accepted* clusters, computed after the acceptance test.
 
         ``data`` holds only the accepted clusters and ``params`` their ``fit``
-        output. Returns the columns not produced by ``fit`` (none by default).
+        output. Returns the columns not produced by ``fit`` (none by default); a column of
+        ``fit`` it also returns replaces the fitted one in the deployed leaf.
         """
         return {}
 
@@ -297,6 +301,7 @@ class AffineLSQModel(LocalModel):
 
     name = "affine_lsq"
     needs_centroid_value = False
+    linear_least_squares = True
 
     def __init__(self, fit: str = "tikhonov"):
         self.fit_method = check_fit_method(fit)
@@ -348,6 +353,7 @@ class QuadraticLSQModel(LocalModel):
 
     name = "quadratic_lsq"
     needs_centroid_value = False
+    linear_least_squares = True
     centred_features = True
 
     def __init__(self, fit: str = "tikhonov"):
@@ -469,9 +475,9 @@ def _gpu_krr_correction():
     return _GPU_KRR_CORRECTION
 
 
-# What KRREnrichedModel fits: the base model's residuals (a correction added to it) or the values
-# (a model of its own).
-KRR_TARGETS = ("residuals", "values")
+# What KRREnrichedModel fits: the base model's residuals (a correction added to it), the values
+# (a model of its own), or the values jointly with the base model's polynomial.
+KRR_TARGETS = ("residuals", "values", "joint")
 _KRR_CHUNK_ELEMENTS = 1 << 24  # bound on one finalize chunk's (rows x centres) kernel matrix
 
 
@@ -518,6 +524,19 @@ class KRREnrichedModel(LocalModel):
     model serves only the acceptance test and the splits (and, with ``fallback``, the outputs where
     the KRR model's largest error at the leaf's points exceeds the base model's).
 
+    ``target="joint"`` fits the base model's polynomial and the kernel together, minimizing
+    ``|Phi alpha + P mu - y|^2 + ridge n alpha^T K_zz alpha`` over both, with ``P`` the base model's
+    basis at the points and ``y`` the values; the residual target is the first step of alternating
+    between the two. Eliminating ``mu`` leaves the residual target's system with ``Phi`` replaced by
+    its part orthogonal to the basis, ``Phi_Q = Phi - P P^+ Phi``:
+    ``(Phi_Q^T Phi_Q + ridge n K_zz) alpha = Phi_Q^T r``, then ``mu = P^+ (y - Phi alpha)``. Both
+    projections are the base model's own ``fit`` (of the columns of ``Phi``, and of
+    ``y - Phi alpha``), so ``mu`` replaces the base model's columns in its own coordinates and a leaf
+    still predicts base model plus correction. It needs a base model with ``linear_least_squares``
+    (``affine_lsq``, ``quadratic_lsq``). The acceptance test and the splits use the base fit alone,
+    so the tree is the residual target's; the fallback compares the joint model with the base fit,
+    and a leaf with no active output keeps the base fit's columns.
+
     ``p`` is ``n_centers``, or ``floor(center_fraction m)`` for ``m`` the points every leaf holds:
     ``TrainingConfig`` sets ``n_centers`` from ``min_pts_per_cluster`` (AFINNI) or
     ``points_per_feature`` from ``art.sample_multiplier`` (ART, ``m = ceil(points_per_feature x
@@ -555,6 +574,8 @@ class KRREnrichedModel(LocalModel):
             raise ValueError(f"n_centers must be >= 1; got {n_centers!r}.")
         if target not in KRR_TARGETS:
             raise ValueError(f"target must be one of {KRR_TARGETS}; got {target!r}.")
+        if target == "joint" and not self.base.linear_least_squares:
+            raise ValueError(f"target='joint' needs a least-squares base model (affine_lsq, quadratic_lsq); got {self.base.name!r}.")
         if not ridge > 0:
             raise ValueError(f"ridge must be > 0; got {ridge!r}.")
         if not (length_scale > 0 and np.isfinite(length_scale)):
@@ -624,6 +645,8 @@ class KRREnrichedModel(LocalModel):
         out = {"krr_whiten": W, "krr_centers": xp.empty((K, p, d)), "krr_alpha": xp.zeros((K, p, fd)),
                "krr_active": xp.zeros((K, fd), dtype=bool),
                "krr_max_abs_before": xp.empty((K, fd)), "krr_max_abs_after": xp.empty((K, fd))}  # fmt: skip
+        if self.target == "joint":  # the jointly fitted polynomial replaces the base fit's columns
+            out.update({k: xp.empty_like(params[k]) for k in self.base.columns(d, fd)})
         # Chunks of whole leaves, so the (rows, p) kernel matrix stays bounded; a leaf's values do
         # not depend on the chunk it falls in.
         ends = np.cumsum(np.asarray(to_host(data.counts), dtype=np.int64))
@@ -632,27 +655,42 @@ class KRREnrichedModel(LocalModel):
         while a < K:
             first = int(ends[a - 1]) if a else 0
             b = max(a + 1, int(np.searchsorted(ends, first + rows_per_chunk, side="right")))
-            self._fit_chunk(data, R, W, center_rows, valid, a, b, first, int(ends[b - 1]), out)
+            self._fit_chunk(data, params, R, W, center_rows, valid, a, b, first, int(ends[b - 1]), out)
             a = b
         return {**base_final, **out}
 
-    def _fit_chunk(self, data, R, W, center_rows, valid, a, b, lo, hi, out) -> None:
-        """Fit leaves ``a:b`` (rows ``lo:hi``) into ``out``; ``R`` holds the base model's residuals."""
+    def _fit_chunk(self, data, params, R, W, center_rows, valid, a, b, lo, hi, out) -> None:
+        """
+        Fit leaves ``a:b`` (rows ``lo:hi``) into ``out``; ``R`` holds the base model's residuals and
+        ``params`` its fitted columns.
+        """
         kern = KRR_KERNELS[self.kernel]
         counts, starts = data.counts[a:b], data.starts[a:b] - lo
         labels = data.labels[lo:hi] - a
-        Z = det_einsum("nab,nb->na", W[a:b][labels], data.X[lo:hi])  # whitened points (n, d)
+        X, F, centroids = data.X[lo:hi], data.F[lo:hi], data.centroids[a:b]
+        Z = det_einsum("nab,nb->na", W[a:b][labels], X)  # whitened points (n, d)
         Zc = Z[center_rows[a:b] - lo]  # whitened centres (k, p, d)
         ok = valid[a:b]
         Phi = kern(_squared_distances(Z, Zc[labels])) * ok[labels]  # (n, p); padded slots are 0
         Rc = R[lo:hi]
-        Y = Rc if self.target == "residuals" else data.F[lo:hi]  # what the KRR model fits
+
+        def base_fit(values):
+            """The base model fitted to ``values`` (n, f) on these leaves, and its prediction at their points."""
+            fitted = self.base.fit(ClusterFitData(X=X, F=values, G=None, labels=labels, starts=starts, counts=counts,
+                                                  centroids=centroids, f_c=None, g_c=None))  # fmt: skip
+            return fitted, self.base.evaluate({**fitted, "centroids": centroids}, X, labels)
+
+        # The KRR model's features and what it fits. Joint: the part of Phi the base basis cannot
+        # represent, against the residuals (equal to it against the values, since Phi_Q^T P = 0, and
+        # smaller numbers).
+        Phi_fit = Phi - base_fit(Phi)[1] if self.target == "joint" else Phi
+        Y = F if self.target == "values" else Rc
         if IS_CUPY_BACKEND:  # reproducible, batch-independent sums
-            G = segment_cross(Phi, Phi, starts, counts, symmetric=True)
-            B = segment_cross(Phi, Y, starts, counts)
+            G = segment_cross(Phi_fit, Phi_fit, starts, counts, symmetric=True)
+            B = segment_cross(Phi_fit, Y, starts, counts)
         else:
             groups = count_groups(counts, starts)
-            P_g = [Phi[rows] for _, rows in groups]
+            P_g = [Phi_fit[rows] for _, rows in groups]
             G = grouped_cross(groups, P_g, P_g)
             B = grouped_cross(groups, P_g, [Y[rows] for _, rows in groups])
         pair = ok[:, :, None] & ok[:, None, :]
@@ -666,13 +704,26 @@ class KRREnrichedModel(LocalModel):
         solved = xp.all(xp.isfinite(alpha), axis=(1, 2))
         alpha = xp.where(solved[:, None, None], alpha, 0.0)
         before = _segment_max_columns(xp.abs(Rc), starts)  # the base model's
-        after = _segment_max_columns(xp.abs(Y - det_einsum("np,npf->nf", Phi, alpha[labels])), starts)
+        if self.target == "joint":
+            poly, P_mu = base_fit(F - det_einsum("np,npf->nf", Phi, alpha[labels]))
+            after = _segment_max_columns(xp.abs(F - P_mu - det_einsum("np,npf->nf", Phi, alpha[labels])), starts)
+        else:
+            after = _segment_max_columns(xp.abs(Y - det_einsum("np,npf->nf", Phi, alpha[labels])), starts)
         active = solved[:, None] & xp.ones_like(before, dtype=bool)
         if self.fallback:
             # An output whose largest error at the leaf's points grows keeps the base model alone.
             active = active & (after <= before)
+            if self.target == "joint" and not bool(xp.all(active | ~solved[:, None])):
+                # mu depends on alpha, so refit it without the dropped outputs' alpha; fitting is
+                # output by output, so the kept outputs' mu do not change.
+                poly = base_fit(F - det_einsum("np,npf->nf", Phi, xp.where(active[:, None, :], alpha, 0.0)[labels]))[0]
             alpha = xp.where(active[:, None, :], alpha, 0.0)
             after = xp.where(active, after, before)
+        if self.target == "joint":
+            # A leaf with no active output keeps the base fit's own columns, bit for bit.
+            keep = xp.any(active, axis=1)
+            for k, v in poly.items():
+                out[k][a:b] = xp.where(keep.reshape((-1,) + (1,) * (v.ndim - 1)), v, params[k][a:b])
         out["krr_centers"][a:b] = Zc
         out["krr_alpha"][a:b] = alpha
         out["krr_active"][a:b] = active
@@ -704,7 +755,8 @@ class KRREnrichedModel(LocalModel):
     def evaluate(self, params, X, cluster_ids):
         """
         The base model, plus the correction once ``finalize`` has fitted it (not in the acceptance
-        test); with ``target="values"``, the KRR model alone on every active output.
+        test; with ``target="joint"`` the base model's columns are the jointly fitted ones); with
+        ``target="values"``, the KRR model alone on every active output.
         """
         out = self.base.evaluate(params, X, cluster_ids)
         if "krr_alpha" not in params:
@@ -713,7 +765,7 @@ class KRREnrichedModel(LocalModel):
             krr = self.correction(params, X, cluster_ids)
         else:  # (n, k) candidates: one column at a time, so no (n, k, p, d) gather is formed.
             krr = xp.stack([self.correction(params, X, cluster_ids[:, j]) for j in range(cluster_ids.shape[1])], axis=1)
-        if self.target == "residuals":
+        if self.target != "values":
             return out + krr  # an inactive output has alpha = 0
         return xp.where(params["krr_active"][cluster_ids], krr, out)
 

@@ -562,8 +562,13 @@ config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model=("krr_enriched", {
   corrected leaves on fresh points.
 - `target="values"` fits the KRR model to the function values instead of the residuals and uses
   it alone on the leaf (the base model then serves only the tree and the fallback).
-  `scripts/compare_enriched_krr.py` compares both with the base model on the inference
-  benchmark's cases.
+- `target="joint"` fits the base model's polynomial and the kernel together, minimizing
+  `|Phi alpha + P mu - y|^2 + ridge * n * alpha^T K_zz alpha` over both (`P` the base model's
+  basis), instead of the kernel on the residuals of a polynomial fitted first; the jointly fitted
+  polynomial replaces the base fit's coefficients on the leaf. It needs a least-squares base model
+  (`affine_lsq`, `quadratic_lsq`), and builds the same tree as the residual target.
+  `scripts/compare_enriched_krr.py` compares the three targets with the base model on the
+  inference benchmark's cases.
 - Each leaf stores `p (d + fd) + d^2` more numbers, and every prediction evaluates `p` kernels
   per candidate leaf: prediction chunks shrink to keep the gathered parameters within 256 MB.
 

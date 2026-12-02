@@ -1,6 +1,8 @@
 """KRR-enriched leaves (``KRREnrichedModel``): the base model's tree, with a kernel ridge correction per leaf."""
 
+import tempfile
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -185,3 +187,88 @@ def test_the_compiled_correction_evaluates_the_kernel_formulas(kernel):
     phi = host(KRR_KERNELS[kernel](xp.asarray(q)))
     np.testing.assert_allclose(host(s.local_model.correction(params, X, leaf)), np.einsum("np,npf->nf", phi, alpha),
                                rtol=1e-12, atol=1e-14 * np.abs(alpha).max())  # fmt: skip
+
+
+def jump_leaves(K=3, n=200, d=2):
+    """``K`` leaves of ``n`` points each across ``jump_f``'s circle, fitted by the quadratic base model, ready for finalize."""
+    from src.components.local_models import ClusterFitData, QuadraticLSQModel
+    from src.components.trust_regions import trust_region_shapes
+
+    g = np.random.default_rng(7)
+    X = np.concatenate([g.uniform(-1, 1, (n, d)) * 0.4 + g.uniform(-0.5, 0.5, d) for _ in range(K)])
+    labels = np.repeat(np.arange(K), n)
+    Xd = xp.asarray(X)
+    F = jump_f(Xd)
+    counts, starts = xp.full(K, n), xp.arange(K) * n
+    centroids = xp.asarray(np.stack([X[labels == k].mean(0) for k in range(K)]))
+    data = ClusterFitData(X=Xd, F=F, G=None, labels=xp.asarray(labels), starts=starts, counts=counts, centroids=centroids,
+                          f_c=xp.zeros((K, 1)), g_c=None,
+                          trust_matrix=trust_region_shapes(Xd, centroids, xp.asarray(labels), counts, 1e-6))  # fmt: skip
+    return data, QuadraticLSQModel(fit="lstsq").fit(data)
+
+
+def test_the_joint_target_solves_the_penalized_least_squares_of_polynomial_and_kernel_together():
+    """
+    Per leaf, against a dense solve of min |Phi alpha + P mu - y|^2 + ridge n alpha^T K_zz alpha. The
+    ridge and the centres keep the systems well conditioned, so the fit's round-off jitter is negligible.
+    """
+    data, params = jump_leaves()
+    ridge = 1e-3
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=10, ridge=ridge, target="joint", fallback=False)
+    final = model.finalize(data, params)
+    full = {**params, **final, "centroids": data.centroids}
+    pred = host(model.evaluate(full, data.X, data.labels))
+    X, y, labels = host(data.X), host(data.F)[:, 0], host(data.labels)
+    kern = KRR_KERNELS[model.kernel]
+    for k in range(len(host(data.counts))):
+        rows = labels == k
+        W, C = host(final["krr_whiten"])[k], host(final["krr_centers"])[k]
+        Phi = host(kern(xp.asarray(np.sum(((X[rows] @ W.T)[:, None] - C) ** 2, axis=2))))
+        Kzz = host(kern(xp.asarray(np.sum((C[:, None] - C) ** 2, axis=2))))
+        P = host(model.base.features(xp.asarray((X[rows] - host(data.centroids)[k]) / host(params["radius"])[k])))
+        n, p = Phi.shape
+        L = np.linalg.cholesky(ridge * n * Kzz)
+        A = np.block([[Phi, P], [L.T, np.zeros((p, P.shape[1]))]])
+        ref = np.linalg.lstsq(A, np.r_[y[rows], np.zeros(p)], rcond=None)[0]
+        alpha = host(final["krr_alpha"])[k, :, 0]
+
+        def objective(fit, a, y=y[rows], L=L):
+            return np.sum((fit - y) ** 2) + np.sum((L.T @ a) ** 2)
+
+        ref_obj = objective(A[:n] @ ref, ref[:p])
+        assert objective(pred[rows, 0], alpha) == pytest.approx(ref_obj, rel=1e-7)
+        np.testing.assert_allclose(pred[rows, 0], A[:n] @ ref, atol=1e-6 * np.abs(y).max())
+        # The residual target only alternates once between the two: a higher objective.
+        res = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=10, ridge=ridge, fallback=False)
+        rf = res.finalize(data, params)
+        rp = host(res.evaluate({**params, **rf, "centroids": data.centroids}, data.X, data.labels))[rows, 0]
+        assert objective(rp, host(rf["krr_alpha"])[k, :, 0]) > ref_obj * (1 + 1e-6)
+
+
+def test_the_joint_target_keeps_the_tree_and_lowers_the_held_out_error_below_the_residual_targets():
+    res, joint = train("krr_enriched"), train(("krr_enriched", {"target": "joint"}))
+    for name in ("X_src", "E_cluster_abs_src", "counts_src"):  # the acceptance test saw the base fit alone
+        np.testing.assert_array_equal(host(getattr(joint, name)), host(getattr(res, name)))
+    assert held_out_error(joint) < held_out_error(res)
+    art_res, art_joint = train_art(("krr_enriched", {"base": "quadratic_lsq"})), train_art(("krr_enriched", {"target": "joint", "base": "quadratic_lsq"}))
+    np.testing.assert_array_equal(host(art_joint.routing.arrays()["normal"]), host(art_res.routing.arrays()["normal"]))
+    assert held_out_error(art_joint) < held_out_error(art_res)
+
+
+def test_the_joint_fallback_keeps_the_base_fit_on_leaves_with_no_active_output():
+    data, params = jump_leaves(K=6)
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=20, ridge=1e-9, target="joint", length_scale=3.0)
+    final = model.finalize(data, params)
+    active = host(final["krr_active"])[:, 0]
+    assert np.all(host(final["krr_max_abs_after"]) <= host(final["krr_max_abs_before"]))
+    for name in ("coef", "radius"):
+        np.testing.assert_array_equal(host(final[name])[~active], host(params[name])[~active])
+    assert not np.array_equal(host(final["coef"])[active], host(params["coef"])[active])
+
+
+def test_the_joint_target_needs_a_least_squares_base_model():
+    with pytest.raises(ValueError, match="least-squares base"):
+        KRREnrichedModel(base="taylor", target="joint")
+    s = train(("krr_enriched", {"target": "joint"}))
+    loaded = AdaptiveSurrogate.load_model(s.save_model(Path(tempfile.mkdtemp()) / "joint"))
+    np.testing.assert_array_equal(host(loaded.predict(xp.asarray(X_QUERY))[0]), host(s.predict(xp.asarray(X_QUERY))[0]))

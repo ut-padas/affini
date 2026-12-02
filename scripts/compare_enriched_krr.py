@@ -14,9 +14,11 @@ Variants (``--variants``, all by default):
 - ``krr_enriched``: ``local_model="krr_enriched"``, the affine fit plus a restricted KRR correction
   of its residuals on every leaf;
 - ``krr_values``: ``local_model=("krr_enriched", {"target": "values"})``, a restricted KRR model of
-  the function values on every leaf, replacing the affine fit (which serves only the tree).
+  the function values on every leaf, replacing the affine fit (which serves only the tree);
+- ``krr_joint``: ``local_model=("krr_enriched", {"target": "joint"})``, the affine fit and the KRR
+  correction fitted together, on the same tree.
 
-Both KRR variants keep the affine fit on an output where KRR would raise the leaf's largest error
+The KRR variants keep the affine fit on an output where KRR would raise the leaf's largest error
 at its own points (the fallback), and take ``--krr-settings`` (a JSON object) on top.
 
 Each variant of each case runs ``scripts/bench_inference.py`` in its own process with the
@@ -40,8 +42,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CASES = ("rosenbrock:2", "spherical_piecewise:2", "spherical_piecewise:3", "spherical_piecewise:4",
                  "rosenbrock:5", "spherical_piecewise:5", "lorenz96:5")  # fmt: skip
 # Variant -> KRREnrichedModel settings (None: each method's default local model).
-VARIANTS = {"base": None, "krr_enriched": {}, "krr_values": {"target": "values"}}
-LABELS = {"base": "base", "krr_enriched": "KRR residual", "krr_values": "KRR values"}
+VARIANTS = {"base": None, "krr_enriched": {}, "krr_values": {"target": "values"}, "krr_joint": {"target": "joint"}}
+LABELS = {"base": "base", "krr_enriched": "KRR residual", "krr_values": "KRR values", "krr_joint": "KRR joint"}
 METHODS = {"afinni": "AFINNI", "art": "ART"}
 
 
@@ -105,6 +107,7 @@ def report(args) -> str:
         "- **base**: each method's default local model (affine least squares).",
         "- **KRR residual** (`krr_enriched`): the affine fit plus a restricted KRR correction of its residuals.",
         "- **KRR values** (`krr_values`, `target=\"values\"`): a restricted KRR model of the function values alone.",
+        "- **KRR joint** (`krr_joint`, `target=\"joint\"`): the affine fit and the KRR correction fitted together.",
         "- Every variant has the base model's tree (*same tree*: equal leaves and oracle evaluations). *gain*: base "
         "error / KRR error (above 1: KRR is more accurate). *Inside*: AFINNI's test points inside a trust region (ART: "
         "all of them). *On base / worse*: leaves that keep the affine fit for some output because KRR would raise "
