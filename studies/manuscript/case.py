@@ -60,6 +60,10 @@ def functions(name: str):
         from src.problems.wave import wave, wave_grad
 
         return wave, wave_grad
+    if name == "rastrigin":
+        from src.problems.rastrigin import rastrigin, rastrigin_grad
+
+        return rastrigin, rastrigin_grad
     if name == "lorenz96":
         from src.problems.lorenz96_flowmap import lorenz96_flowmap
 
