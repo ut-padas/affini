@@ -44,7 +44,7 @@ FUNCTIONS = {
     "gaussian": Function("Gaussian", (-3.0, 3.0), (2, 5, 10)),
     "rosenbrock": Function("Rosenbrock", (-2.0, 3.0), (2, 5, 10)),
     "wave": Function("Wave", (-5.0, 5.0), (2, 5, 10)),
-    "rastrigin": Function("Rastrigin", (-5.12, 5.12), (2, 5)),
+    "rastrigin": Function("Rastrigin", (-5.12, 5.12), (2, 5, 10)),
     "lorenz96": Function("Lorenz-96", (-5.0, 5.0), (5, 10, 20, 40, 80)),
 }
 

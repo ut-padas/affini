@@ -2234,7 +2234,7 @@ the repository produces everything here (@sec:study-reproduce).
   [Gaussian], [$1 + exp(-1/2 x^top Q D Q^top x)$, $D = "diag"(1^3, 2^3, ..., d^3)$], [$[-3, 3]^d$], [2, 5, 10],
   [Rosenbrock], [$sum_(i=1)^(d-1) 100 (x_(i+1) - x_i^2)^2 + (1 - x_i)^2$], [$[-2, 3]^d$], [2, 5, 10],
   [Wave], [$3/2 + cos(2 q^top x)$, $|q| = 1$], [$[-5, 5]^d$], [2, 5, 10],
-  [Rastrigin], [$10 d + sum_(i=1)^d (x_i^2 - 10 cos(2 pi x_i))$], [$[-5.12, 5.12]^d$], [2, 5],
+  [Rastrigin], [$10 d + sum_(i=1)^d (x_i^2 - 10 cos(2 pi x_i))$], [$[-5.12, 5.12]^d$], [2, 5, 10],
   [Lorenz-96], [$x_1(t = 0.1)$ for $dot(x)_j = (x_(j+1) - x_(j-2)) x_(j-1) - x_j + 1$, indices cyclic, $x(0) = x$], [$[-5, 5]^d$], [5, 10, 20, 40, 80],
 )) <tab:functions>
 
@@ -2361,7 +2361,7 @@ code: a field of `TrainingConfig` or `ARTSettings`, an argument of `predict`, or
   inset: (x: 5pt, y: 4pt),
   align: left + horizon,
   table.header[Experiment][Runs],
-  [Convergence], [the Quadratic, Gaussian, Rosenbrock and Wave functions at $d = 2, 5, 10$, Rastrigin at $d = 2, 5$ and Lorenz-96 at $d = 5$. Each case runs at every tolerance, once with and once without Hessian-informed splits ($e_"nh"$).],
+  [Convergence], [the Quadratic, Gaussian, Rosenbrock, Wave and Rastrigin functions at $d = 2, 5, 10$ and Lorenz-96 at $d = 5$. Each case runs at every tolerance, once with and once without Hessian-informed splits ($e_"nh"$).],
   [Dimension], [Lorenz-96 at $d = 5, 10, 20, 40, 80$ and $"tol" = 0.1$],
   [Absolute tolerance], [Rosenbrock at $d = 5$ under the absolute test only. For $k = 0, 1, 2, 3$, the tolerance is $a_"tol" = 579.8 dot 2^(-k)$ and the initial sample has $N_0 = 5 dot 10^4 dot 2^(5k\/2)$ points, so that $N_0 prop a_"tol"^(-5\/2)$.],
   [Gradient], [Wave at $d = 5$ at every tolerance. The exact gradient replaces the estimated one.],
