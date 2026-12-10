@@ -537,24 +537,27 @@ and splits, so the tree is the base model's, and adds on every deployed leaf a r
 scale follow the leaf's shape, the leaf's farthest point from its centroid being at distance 1, so
 there is no length-scale setting. Both AFINNI and ART use it.
 
-The centres `z_j` and their number `p` are chosen per leaf by a greedy pivoted partial Cholesky of
-the leaf's kernel matrix `K` (column-pivoted QR of `K^1/2`): the first centre is the point nearest
-the centroid, and each next one the point the centres so far explain least, which spreads them over
-the leaf. A leaf adds centres until the largest residual variance `diag(K - K_nz K_zz^-1 K_zn)` is at
-most 1e-4, or until `p_max = floor(max_center_fraction * m)`; `leaf_params["krr_rank"]` holds each
-leaf's `p`. The centres depend on the points and the kernel only, not on the function values.
+The ridge is the leaf's own, set from its kernel matrix `K` so the solved system's condition number
+is at most 1e12: `lambda = mu_max(K) / 1e12` (`leaf_params["krr_lambda"]`), with `mu_max(K)` from a
+few power iterations on `K` from the ones vector.
 
-The ridge is the leaf's own, set from its kernel matrix so the solved system's condition number is
-about 1e10: `lambda = mu_max / 1e10` (`leaf_params["krr_lambda"]`), with `mu_max` the largest
-eigenvalue of the Nystrom approximation of `K`, by power iteration from the ones vector. Both
-the 1e-4 tolerance and the 1e10 target are fixed for now (`_KRR_CHOLESKY_TOL`,
-`_KRR_CONDITION_TARGET` in `src/components/local_models.py`), with no setting.
+The centres `z_j` and their number `p` are then chosen per leaf by a greedy pivoted partial Cholesky
+of `K` (column-pivoted QR of `K^1/2`): the first centre is the point nearest the centroid, and each
+next one the point the centres so far explain least, which spreads them over the leaf. A leaf adds
+centres until the trace of the Nystrom error, `trace(K - K_nz K_zz^-1 K_zn)`, is at most
+`10 lambda`, or until `p_max = floor(max_center_fraction * m)`; `leaf_params["krr_rank"]` holds each
+leaf's `p`. The trace bounds the error's operator norm, so below it the fit's residual at the leaf's
+points is within a factor 11 of that of KRR with the full `K` (with `"krr-poly"` too, whose system is
+KRR with `K` projected off the polynomials); a leaf stopped by the cap has no such guarantee. The
+centres depend on the points and the kernel only, not on the function values. The 1e12 target and
+the factor 10 are fixed for now (`_KRR_CONDITION_TARGET`, `_KRR_TRACE_FACTOR` in
+`src/components/local_models.py`), with no setting.
 
 ```python
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model="krr_enriched")       # defaults
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model=("krr_enriched", {
     "kernel": "matern52",        # "gaussian" (default), "matern32", "matern52": KRR_KERNELS
-    "max_center_fraction": 0.2,  # p_max = floor(max_center_fraction * m); default 0.5
+    "max_center_fraction": 0.1,  # p_max = floor(max_center_fraction * m); default 0.2
     "krr_enriching": "krr-poly", # "krr-poly" (ART's default), "sequential" (AFINNI's), "kernel_only"
     "base": ("affine_lsq", {}),  # default: the mode's local model
 }))

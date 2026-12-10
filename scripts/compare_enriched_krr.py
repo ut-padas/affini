@@ -103,7 +103,7 @@ def report(args) -> str:
         f"`scripts/compare_enriched_krr.py`, CPU, one process. Settings of `scripts/bench_inference.py`: one root, "
         f"tolerance {args.tol:g}, {args.max_levels} levels, {args.n_test:,} uniform test points, fallback leaves. "
         f"Extra KRR settings: `{args.krr_settings}` (defaults: Gaussian kernel in the leaf's trust metric, "
-        f"`max_center_fraction` 0.5, fallback on).",
+        f"`max_center_fraction` 0.2, fallback on).",
         "",
         "- **base**: each method's default local model (affine least squares).",
         "- **KRR-poly** (`krr_poly`, ART's default): the affine fit and the KRR correction fitted together.",

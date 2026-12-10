@@ -477,15 +477,17 @@ def _gpu_krr_correction():
 # ("krr-poly"), the kernel fitted to the polynomial's residuals ("sequential"), or the kernel alone
 # fitted to the values ("kernel_only").
 KRR_ENRICHING = ("krr-poly", "sequential", "kernel_only")
-_KRR_CHUNK_ELEMENTS = 1 << 24  # bound on one finalize chunk's (rows x centres) Nystrom factor
-# Provisional rules of KRREnrichedModel.finalize, to be replaced: the pivoted Cholesky stops at this largest
-# residual variance (an absolute level, since k(0) = 1), to become an acceptable low-rank error of K; and
-# lambda = mu_max(K) / _KRR_CONDITION_TARGET, the condition number of the solved system, to be derived
-# from the floating-point format (the fit is float64).
-_KRR_CHOLESKY_TOL = 1e-4
-_KRR_CONDITION_TARGET = 1e10
-# Power iterations for mu_max from Psi^T 1, the ones vector in K's coordinates: K's entries are positive, so
-# its leading eigenvector is too, and the ones vector lies close to it (2 iterations reach about 1e-5).
+_KRR_CHUNK_ELEMENTS = 1 << 24  # bound on one finalize chunk's (rows x centres) Nystrom factor, and on a K block
+# lambda = mu_max(K) / _KRR_CONDITION_TARGET bounds the condition number of the solved system; the target is
+# to be derived from the floating-point format (the fit is float64).
+_KRR_CONDITION_TARGET = 1e12
+# The pivoted Cholesky stops once trace(K - Psi Psi^T) <= _KRR_TRACE_FACTOR lambda. The trace bounds the
+# operator norm, so then ||K - Psi Psi^T|| / lambda <= _KRR_TRACE_FACTOR, and the Nystrom fit's residual at
+# the leaf's points is within a factor 1 + _KRR_TRACE_FACTOR of the residual of KRR with the full K (also
+# with the polynomial of krr-poly, whose system is KRR with K projected off the polynomials).
+_KRR_TRACE_FACTOR = 10.0
+# Power iterations for mu_max(K) from the ones vector: K's entries are positive, so its leading
+# eigenvector is too, and the ones vector lies close to it (2 iterations reach about 1e-5).
 _KRR_POWER_ITERATIONS = 4
 
 
@@ -504,6 +506,31 @@ def _squared_distances(Z: Array, C: Array) -> Array:
         diff = Z[..., None, j] - C[..., j]
         q = diff * diff if q is None else q + diff * diff
     return q
+
+
+def _kernel_mu_max(Z: Array, starts: Array, counts: Array, kern) -> Array:
+    """
+    The largest eigenvalue of every leaf's kernel matrix ``K`` (between its rows of ``Z``), by
+    ``_KRR_POWER_ITERATIONS`` power iterations from the ones vector, an underestimate. ``K`` is built for
+    a few leaves of one size at a time (``count_groups``, at most ``_KRR_CHUNK_ELEMENTS`` entries), so no
+    padding enters a sum and a leaf's bits do not depend on the other leaves of the batch.
+    """
+    def dot(a, b):
+        return det_einsum("nab,nb->na", xp.ascontiguousarray(a[:, None, :]), xp.ascontiguousarray(b))[:, 0]
+
+    mu = xp.zeros(starts.shape[0])
+    for ids, rows in count_groups(counts, starts):
+        c = int(rows.shape[1])
+        step = max(1, _KRR_CHUNK_ELEMENTS // (c * c))
+        for s in range(0, int(ids.shape[0]), step):
+            Zb = Z[rows[s:s + step]]  # (b, c, d)
+            Kb = kern(_squared_distances(Zb, Zb[:, None, :, :]))  # (b, c, c)
+            u = xp.ones(Zb.shape[:2])
+            for _ in range(_KRR_POWER_ITERATIONS):
+                u = det_einsum("nab,nb->na", Kb, u)
+                u = u / xp.sqrt(dot(u, u))[:, None]
+            mu[ids[s:s + step]] = dot(u, det_einsum("nab,nb->na", Kb, u)) / dot(u, u)
+    return mu
 
 
 def _segment_argmax(vals: Array, labels: Array, starts: Array) -> Array:
@@ -525,8 +552,9 @@ def _pivoted_cholesky(Z: Array, first: Array, labels: Array, starts: Array, kern
     The first pivot is ``first`` (K,); each later one is the leaf's row of largest residual variance
     ``diag(K - Psi Psi^T)``, the lowest on a tie. That is column-pivoted QR of ``K^1/2``, and it
     spreads the pivots over the leaf: each is the point the pivots so far explain least. A leaf stops
-    once its largest residual variance is at most ``tol`` (K,) or its rank reaches ``caps`` (K,), so
-    the pivots' kernel matrix ``L L^T`` (``L = Psi[pivots]``) has ``L_jj^2 > tol``. Every reduction
+    once its residual trace ``trace(K - Psi Psi^T)`` is at most ``tol`` (K,) or its rank reaches
+    ``caps`` (K,); each pivot's residual variance was then at least the mean, so the pivots' kernel
+    matrix ``L L^T`` (``L = Psi[pivots]``) has ``L_jj^2 > tol / n``. Every reduction
     is per leaf, so a leaf's pivots and bits do not depend on the other leaves of the batch. Assumes
     ``k(0) = 1``, as every kernel of ``KRR_KERNELS`` has.
     """
@@ -537,7 +565,7 @@ def _pivoted_cholesky(Z: Array, first: Array, labels: Array, starts: Array, kern
     rank = xp.zeros(K, dtype=xp.int64)
     for j in range(p):
         piv = first if j == 0 else _segment_argmax(resid, labels, starts)
-        active = (rank < caps) & (resid[piv] > tol)
+        active = (rank < caps) & (reduce_sum_1d(resid, starts) > tol)
         if not bool(xp.any(active)):
             break
         col = kern(_squared_distances(Z, Z[piv][labels][:, None, :])[:, 0])  # K[:, pivot]
@@ -566,20 +594,22 @@ class KRREnrichedModel(LocalModel):
     ``finalize`` fits every leaf on its ``n`` points. The centres ``z_j`` are the pivots of a greedy
     pivoted partial Cholesky of the leaf's kernel matrix ``K`` (``_pivoted_cholesky``): the first is
     the point nearest the centroid, each next the point the centres so far explain least, which
-    spreads them over the leaf. The leaf adds centres until the largest residual variance
-    ``diag(K - Psi Psi^T)`` is at most ``_KRR_CHOLESKY_TOL``, or until ``p_max = floor(max_center_fraction
-    m)`` centres (or its ``n`` points); ``krr_rank`` is the number it uses. The ridge is the leaf's own,
-    ``lambda = mu_max / _KRR_CONDITION_TARGET`` (``krr_lambda``), so the solved system's condition
-    number is about the target: ``mu_max`` is the largest eigenvalue of ``Psi^T Psi``, which is that of
-    ``Psi Psi^T`` and so within ``trace(K - Psi Psi^T) <= n _KRR_CHOLESKY_TOL`` of ``K``'s, estimated
-    by power iteration (``_KRR_POWER_ITERATIONS``, an underestimate) from ``Psi^T 1``.
+    spreads them over the leaf. The ridge is the leaf's own, ``lambda = mu_max(K) / _KRR_CONDITION_TARGET``
+    (``krr_lambda``), so the solved system's condition number is at most the target: ``mu_max(K)`` comes
+    first, by power iteration on ``K`` itself (``_kernel_mu_max``). The leaf then adds centres until the
+    Nystrom error's trace ``trace(K - Psi Psi^T)``, which bounds its operator norm, is at most
+    ``_KRR_TRACE_FACTOR lambda``, or until ``p_max = floor(max_center_fraction m)`` centres (or its ``n``
+    points); ``krr_rank`` is the number it uses. Below the trace bound, the fit's residual at the leaf's
+    points is within a factor ``1 + _KRR_TRACE_FACTOR`` of that of KRR with the full ``K``; a leaf stopped
+    by the cap has no such guarantee, but no centre count makes a fit worse than the base model's, since
+    ``alpha = 0`` is always feasible.
 
     With ``Psi`` (n, p) the Nystrom factor and ``L = Psi[pivots]`` lower triangular,
     ``K_zz = L L^T`` and ``Phi = Psi L^T`` (``Phi`` the kernel between the points and the centres), so
     the restricted KRR system ``(Phi^T Phi + lambda K_zz) alpha = Phi^T r`` is
     ``(Psi^T Psi + lambda I) beta = Psi^T r`` with ``alpha = L^-T beta``, and the model at the leaf's
     points is ``Psi beta``. That system is better conditioned than the one in ``alpha``: it holds no
-    ``K_zz``, and ``L_jj^2 > _KRR_CHOLESKY_TOL``.
+    ``K_zz``, and its pivots satisfy ``L_jj^2 > _KRR_TRACE_FACTOR lambda / n``.
 
     ``krr_enriching`` says what the kernel fits; ``TrainingConfig`` picks the plan's default when it is
     ``None`` (``"krr-poly"`` for ART, ``"sequential"`` for AFINNI, whose leaves also predict outside
@@ -626,7 +656,7 @@ class KRREnrichedModel(LocalModel):
     needs_trust_matrix = True
     retest_after_finalize = False
 
-    def __init__(self, base: ComponentSpec = None, max_center_fraction: float = 0.5, points_per_leaf: int | None = None,
+    def __init__(self, base: ComponentSpec = None, max_center_fraction: float = 0.2, points_per_leaf: int | None = None,
                  points_per_feature: float | None = None, kernel: str = "gaussian",
                  fallback: bool = True, krr_enriching: str | None = None):  # fmt: skip
         if isinstance(base, list):  # a (name, settings) pair read back from JSON
@@ -731,8 +761,8 @@ class KRREnrichedModel(LocalModel):
         Z = det_einsum("nab,nb->na", W[a:b][labels], X)  # whitened points (n, d)
         Zc = det_einsum("nab,nb->na", W[a:b], centroids)  # whitened centroids (k, d)
         first = _segment_argmax(-_squared_distances(Z, Zc[labels][:, None, :])[:, 0], labels, starts)
-        tol = xp.full(counts.shape[0], _KRR_CHOLESKY_TOL)
-        Psi, pivots, rank = _pivoted_cholesky(Z, first, labels, starts, kern, tol, xp.minimum(counts, p), p)
+        lam = _kernel_mu_max(Z, starts, counts, kern) / _KRR_CONDITION_TARGET
+        Psi, pivots, rank = _pivoted_cholesky(Z, first, labels, starts, kern, _KRR_TRACE_FACTOR * lam, xp.minimum(counts, p), p)
         used = xp.arange(p)[None, :] < rank[:, None]  # (k, p)
         # L = Psi[pivots], lower triangular in exact arithmetic; a padded slot's row is the identity's,
         # so its alpha equals its beta, which is zero (its column of Psi is).
@@ -753,30 +783,14 @@ class KRREnrichedModel(LocalModel):
         # against the residuals (equal to it against the values, since Psi_Q^T P = 0, and smaller numbers).
         Psi_fit = Psi - base_fit(Psi)[1] if self.krr_enriching == "krr-poly" else Psi
         Y = F if self.krr_enriching == "kernel_only" else Rc
-        ones = xp.ones((Psi.shape[0], 1))
         if IS_CUPY_BACKEND:  # reproducible, batch-independent sums
             G = segment_cross(Psi_fit, Psi_fit, starts, counts, symmetric=True)
             B = segment_cross(Psi_fit, Y, starts, counts)
-            G_K = G if Psi_fit is Psi else segment_cross(Psi, Psi, starts, counts, symmetric=True)
-            u = segment_cross(Psi, ones, starts, counts)[:, :, 0]
         else:
             groups = count_groups(counts, starts)
             P_g = [Psi_fit[rows] for _, rows in groups]
             G = grouped_cross(groups, P_g, P_g)
             B = grouped_cross(groups, P_g, [Y[rows] for _, rows in groups])
-            K_g = P_g if Psi_fit is Psi else [Psi[rows] for _, rows in groups]
-            G_K = G if Psi_fit is Psi else grouped_cross(groups, K_g, K_g)
-            u = grouped_cross(groups, K_g, [ones[rows] for _, rows in groups])[:, :, 0]
-        # mu_max of Psi^T Psi (K's, to n _KRR_CHOLESKY_TOL) by power iteration from Psi^T 1; every
-        # product and dot is a deterministic batched one, so a leaf's lambda does not depend on its batch.
-        def dot(a, b):
-            return det_einsum("nab,nb->na", xp.ascontiguousarray(a[:, None, :]), xp.ascontiguousarray(b))[:, 0]
-
-        for _ in range(_KRR_POWER_ITERATIONS):
-            u = det_einsum("nab,nb->na", G_K, u)
-            u = u / xp.sqrt(xp.where(rank > 0, dot(u, u), 1.0))[:, None]
-        mu_max = dot(u, det_einsum("nab,nb->na", G_K, u)) / xp.where(rank > 0, dot(u, u), 1.0)
-        lam = xp.where(rank > 0, mu_max / _KRR_CONDITION_TARGET, 0.0)
         # A rank-0 leaf's system is the identity, so it stays finite; such a leaf is never active.
         beta = spd_solve(G + xp.where(rank > 0, lam, 1.0)[:, None, None] * xp.eye(p), B)  # (k, p, fd)
         # alpha = L^-T beta by back substitution, one slot at a time, so every sum keeps its order.
