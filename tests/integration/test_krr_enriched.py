@@ -8,7 +8,13 @@ import numpy as np
 import pytest
 
 from src import xp
-from src.components.local_models import KRR_KERNELS, AffineLSQModel, KRREnrichedModel
+from src.components.local_models import (
+    KRR_KERNELS,
+    AffineLSQModel,
+    KRREnrichedModel,
+    _pivoted_cholesky,
+)
+from src.components.modes import SurrogateMode
 from src.config import TrainingConfig
 from src.surrogate import AdaptiveSurrogate
 from tests._helpers import host, train_surrogate
@@ -37,7 +43,7 @@ def held_out_error(s) -> float:
 
 
 def test_the_enrichment_keeps_the_base_models_tree_and_lowers_the_held_out_error():
-    base, krr = train(), train("krr_enriched")
+    base, krr = train(), train(("krr_enriched", {"krr_enriching": "sequential"}))
     assert krr.N_src == base.N_src
     for name in ("X_src", "trust_matrices_src", "E_cluster_abs_src", "counts_src", "fallback_src"):
         np.testing.assert_array_equal(host(getattr(krr, name)), host(getattr(base, name)))
@@ -48,16 +54,23 @@ def test_the_enrichment_keeps_the_base_models_tree_and_lowers_the_held_out_error
     assert np.median(after / before) < 1  # most leaves improve at their own points
 
 
-def test_the_configuration_resolves_the_base_model_and_the_centres_per_leaf():
+def test_the_configuration_resolves_the_base_model_and_the_centre_cap():
     model = TrainingConfig(atol=0.1, min_pts_per_cluster=73, local_model="krr_enriched").components().local_model
     assert isinstance(model, KRREnrichedModel) and isinstance(model.base, AffineLSQModel)
-    assert model.n_centers == 7 and model.centers(3) == 7  # floor(0.1 * 73)
-    model = TrainingConfig(atol=0.1, local_model=("krr_enriched", {"n_centers": 5, "center_fraction": 0.5})).components().local_model
-    assert model.n_centers == 5
+    assert model.krr_enriching == "sequential" and model.points_per_leaf == 73 and model.max_centers(3) == 36  # floor(0.5 * 73)
+    model = TrainingConfig(atol=0.1, local_model=("krr_enriched", {"points_per_leaf": 40, "max_center_fraction": 0.2})).components().local_model
+    assert model.max_centers(3) == 8
     art = TrainingConfig(atol=0.1, algorithm="art", domain=([0, 0], [1, 1]), local_model="krr_enriched").components().local_model
-    assert art.points_per_feature == 50.0 and art.centers(2) == 15  # floor(0.1 * ceil(50 * 3))
+    assert art.points_per_feature == 50.0 and art.max_centers(2) == 75  # floor(0.5 * ceil(50 * 3))
+    assert art.krr_enriching == "krr-poly"  # each plan's default
+    explicit = TrainingConfig(atol=0.1, local_model=("krr_enriched", {"krr_enriching": "krr-poly"})).components().local_model
+    assert explicit.krr_enriching == "krr-poly"
     with pytest.raises(ValueError, match="kernel"):
         KRREnrichedModel(kernel="no_such_kernel")
+    with pytest.raises(ValueError, match="krr_enriching"):
+        KRREnrichedModel(krr_enriching="joint")
+    with pytest.raises(ValueError, match="max_center_fraction"):
+        KRREnrichedModel(max_center_fraction=0.0)
 
 
 def test_saved_models_predict_the_same_after_loading(tmp_path):
@@ -69,7 +82,7 @@ def test_saved_models_predict_the_same_after_loading(tmp_path):
 
 def test_training_is_deterministic():
     a, b = train("krr_enriched"), train("krr_enriched")
-    for name in ("krr_alpha", "krr_centers", "krr_whiten"):
+    for name in ("krr_alpha", "krr_centers", "krr_whiten", "krr_rank"):
         np.testing.assert_array_equal(host(a.leaf_params[name]), host(b.leaf_params[name]))
 
 
@@ -83,12 +96,15 @@ def test_blended_neighbours_evaluate_each_candidate_as_a_single_leaf_would():
         np.testing.assert_allclose(host(both[:, j]), host(s.local_model.evaluate(params, X, ids[:, j])), rtol=1e-12, atol=1e-14)
 
 
-def test_leaves_with_fewer_points_than_centres_use_all_of_them():
-    s = train(("krr_enriched", {"n_centers": 300}))  # more centres than any leaf has points
-    alpha, counts = host(s.leaf_params["krr_alpha"]), host(s.counts_src)
-    assert alpha.shape[1] == 300 and counts.max() < 300 and np.isfinite(host(s.predict(xp.asarray(X_QUERY))[0])).all()
-    for k in range(s.N_src):  # the padded slots carry no weight
-        assert not np.any(alpha[k, counts[k]:])
+def test_the_tolerance_sets_the_rank_and_the_cap_bounds_it():
+    free, capped = train("krr_enriched"), train(("krr_enriched", {"max_center_fraction": 0.05}))
+    r_free, r_capped = (host(s.leaf_params["krr_rank"]) for s in (free, capped))
+    assert np.all(r_free < free.leaf_params["krr_alpha"].shape[1])  # the Cholesky tolerance stops them, not the cap
+    assert capped.leaf_params["krr_alpha"].shape[1] == 3 and np.all(r_capped == 3)  # floor(0.05 * 60)
+    for s, r in ((free, r_free), (capped, r_capped)):  # the padded slots carry nothing
+        alpha, centres = host(s.leaf_params["krr_alpha"]), host(s.leaf_params["krr_centers"])
+        assert all(not np.any(alpha[k, r[k]:]) and not np.any(centres[k, r[k]:]) for k in range(s.N_src))
+        assert np.isfinite(host(s.predict(xp.asarray(X_QUERY))[0])).all()
 
 
 @pytest.mark.parametrize("kernel", sorted(KRR_KERNELS))
@@ -115,7 +131,7 @@ def test_art_leaves_keep_their_tree_and_route_to_the_enriched_model(store_trust_
     a, b = base.routing.arrays(), krr.routing.arrays()
     for name in ("normal", "offset", "leaf_locational_code"):
         np.testing.assert_array_equal(host(a[name]), host(b[name]))
-    assert krr.local_model.centers(2) == 6  # floor(0.1 * ceil(20 * 3))
+    assert krr.local_model.max_centers(2) == 30  # floor(0.5 * ceil(20 * 3))
     assert (krr.trust_matrices_src is not None) == store_trust_matrix  # computed for the fit, stored only if asked
     assert held_out_error(krr) < held_out_error(base)
 
@@ -135,7 +151,8 @@ def train_jump(**krr):
 
 
 def test_the_fallback_keeps_every_leaf_at_least_as_good_as_its_base_model():
-    kept, raw = train_jump(), train_jump(fallback=False)
+    # krr-poly, whose joint polynomial rings across the jump; the sequential fit of this case does not.
+    kept, raw = train_jump(krr_enriching="krr-poly"), train_jump(krr_enriching="krr-poly", fallback=False)
     b, a = host(raw.leaf_params["krr_max_abs_before"]), host(raw.leaf_params["krr_max_abs_after"])
     assert np.any(a > b)  # without it, leaves across the jump get worse at their own points
     b, a, active = (host(kept.leaf_params[k]) for k in ("krr_max_abs_before", "krr_max_abs_after", "krr_active"))
@@ -143,8 +160,8 @@ def test_the_fallback_keeps_every_leaf_at_least_as_good_as_its_base_model():
     np.testing.assert_array_equal(host(kept.leaf_params["krr_alpha"])[~active[:, 0], :, 0], 0.0)
 
 
-def test_a_values_target_replaces_the_base_model_on_its_active_outputs():
-    base, krr = train(), train(("krr_enriched", {"target": "values"}))
+def test_kernel_only_replaces_the_base_model_on_its_active_outputs():
+    base, krr = train(), train(("krr_enriched", {"krr_enriching": "kernel_only"}))
     np.testing.assert_array_equal(host(krr.X_src), host(base.X_src))  # the same tree
     params, X = krr.model_params(), xp.asarray(X_QUERY)
     leaf = xp.asarray(np.random.default_rng(2).integers(0, krr.N_src, len(X_QUERY)))
@@ -164,10 +181,10 @@ def test_the_compiled_correction_evaluates_the_kernel_formulas(kernel):
     s = train(("krr_enriched", {"kernel": kernel}))
     params, X = s.model_params(), xp.asarray(X_QUERY)
     leaf = xp.asarray(np.random.default_rng(3).integers(0, s.N_src, len(X_QUERY)))
-    W, C, alpha = (host(params[k])[host(leaf)] for k in ("krr_whiten", "krr_centers", "krr_alpha"))
+    W, C, alpha, rank = (host(params[k])[host(leaf)] for k in ("krr_whiten", "krr_centers", "krr_alpha", "krr_rank"))
     Z = np.einsum("nab,nb->na", W, X_QUERY)
     q = np.sum((Z[:, None, :] - C) ** 2, axis=2)
-    phi = host(KRR_KERNELS[kernel](xp.asarray(q)))
+    phi = host(KRR_KERNELS[kernel](xp.asarray(q))) * (np.arange(C.shape[1]) < rank[:, None])
     np.testing.assert_allclose(host(s.local_model.correction(params, X, leaf)), np.einsum("np,npf->nf", phi, alpha),
                                rtol=1e-12, atol=1e-14 * np.abs(alpha).max())  # fmt: skip
 
@@ -190,14 +207,14 @@ def jump_leaves(K=3, n=200, d=2):
     return data, QuadraticLSQModel(fit="lstsq").fit(data)
 
 
-def test_the_joint_target_solves_the_penalized_least_squares_of_polynomial_and_kernel_together():
+def test_krr_poly_solves_the_penalized_least_squares_of_polynomial_and_kernel_together():
     """
-    Per leaf, against a dense solve of min |Phi alpha + P mu - y|^2 + ridge n alpha^T K_zz alpha. The
-    ridge and the centres keep the systems well conditioned, so the fit's round-off jitter is negligible.
+    Per leaf, against a dense solve of min |Phi alpha + P mu - y|^2 + lambda alpha^T K_zz alpha with the
+    leaf's own lambda (``krr_lambda``).
     """
     data, params = jump_leaves()
-    ridge = 1e-3
-    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=10, ridge=ridge, target="joint", fallback=False)
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, fallback=False,
+                             krr_enriching="krr-poly")  # fmt: skip
     final = model.finalize(data, params)
     full = {**params, **final, "centroids": data.centroids}
     pred = host(model.evaluate(full, data.X, data.labels))
@@ -205,15 +222,16 @@ def test_the_joint_target_solves_the_penalized_least_squares_of_polynomial_and_k
     kern = KRR_KERNELS[model.kernel]
     for k in range(len(host(data.counts))):
         rows = labels == k
-        W, C = host(final["krr_whiten"])[k], host(final["krr_centers"])[k]
+        r = int(host(final["krr_rank"])[k])
+        W, C = host(final["krr_whiten"])[k], host(final["krr_centers"])[k, :r]
         Phi = host(kern(xp.asarray(np.sum(((X[rows] @ W.T)[:, None] - C) ** 2, axis=2))))
         Kzz = host(kern(xp.asarray(np.sum((C[:, None] - C) ** 2, axis=2))))
         P = host(model.base.features(xp.asarray((X[rows] - host(data.centroids)[k]) / host(params["radius"])[k])))
         n, p = Phi.shape
-        L = np.linalg.cholesky(ridge * n * Kzz)
+        L = np.linalg.cholesky(host(final["krr_lambda"])[k] * Kzz)
         A = np.block([[Phi, P], [L.T, np.zeros((p, P.shape[1]))]])
         ref = np.linalg.lstsq(A, np.r_[y[rows], np.zeros(p)], rcond=None)[0]
-        alpha = host(final["krr_alpha"])[k, :, 0]
+        alpha = host(final["krr_alpha"])[k, :r, 0]
 
         def objective(fit, a, y=y[rows], L=L):
             return np.sum((fit - y) ** 2) + np.sum((L.T @ a) ** 2)
@@ -221,26 +239,30 @@ def test_the_joint_target_solves_the_penalized_least_squares_of_polynomial_and_k
         ref_obj = objective(A[:n] @ ref, ref[:p])
         assert objective(pred[rows, 0], alpha) == pytest.approx(ref_obj, rel=1e-7)
         np.testing.assert_allclose(pred[rows, 0], A[:n] @ ref, atol=1e-6 * np.abs(y).max())
-        # The residual target only alternates once between the two: a higher objective.
-        res = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=10, ridge=ridge, fallback=False)
+        # The sequential fit only alternates once between the two: a higher objective.
+        res = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, fallback=False,
+                               krr_enriching="sequential")  # fmt: skip
         rf = res.finalize(data, params)
+        np.testing.assert_array_equal(host(rf["krr_centers"]), host(final["krr_centers"]))  # centres depend on the points only
         rp = host(res.evaluate({**params, **rf, "centroids": data.centroids}, data.X, data.labels))[rows, 0]
-        assert objective(rp, host(rf["krr_alpha"])[k, :, 0]) > ref_obj * (1 + 1e-6)
+        assert objective(rp, host(rf["krr_alpha"])[k, :r, 0]) > ref_obj * (1 + 1e-6)
 
 
-def test_the_joint_target_keeps_the_tree_and_lowers_the_held_out_error_below_the_residual_targets():
-    res, joint = train("krr_enriched"), train(("krr_enriched", {"target": "joint"}))
+def test_krr_poly_keeps_the_tree_and_lowers_the_held_out_error_below_the_sequential_fit():
+    res, joint = train("krr_enriched"), train(("krr_enriched", {"krr_enriching": "krr-poly"}))
     for name in ("X_src", "E_cluster_abs_src", "counts_src"):  # the acceptance test saw the base fit alone
         np.testing.assert_array_equal(host(getattr(joint, name)), host(getattr(res, name)))
     assert held_out_error(joint) < held_out_error(res)
-    art_res, art_joint = train_art(("krr_enriched", {"base": "quadratic_lsq"})), train_art(("krr_enriched", {"target": "joint", "base": "quadratic_lsq"}))
+    art_res = train_art(("krr_enriched", {"krr_enriching": "sequential", "base": "quadratic_lsq"}))
+    art_joint = train_art(("krr_enriched", {"base": "quadratic_lsq"}))  # ART's default
     np.testing.assert_array_equal(host(art_joint.routing.arrays()["normal"]), host(art_res.routing.arrays()["normal"]))
     assert held_out_error(art_joint) < held_out_error(art_res)
 
 
-def test_the_joint_fallback_keeps_the_base_fit_on_leaves_with_no_active_output():
+def test_the_krr_poly_fallback_keeps_the_base_fit_on_leaves_with_no_active_output():
     data, params = jump_leaves(K=6)
-    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), n_centers=20, ridge=1e-9, target="joint")
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, max_center_fraction=0.1,
+                             krr_enriching="krr-poly")  # fmt: skip
     final = model.finalize(data, params)
     active = host(final["krr_active"])[:, 0]
     assert np.all(host(final["krr_max_abs_after"]) <= host(final["krr_max_abs_before"]))
@@ -249,9 +271,117 @@ def test_the_joint_fallback_keeps_the_base_fit_on_leaves_with_no_active_output()
     assert not np.array_equal(host(final["coef"])[active], host(params["coef"])[active])
 
 
-def test_the_joint_target_needs_a_least_squares_base_model():
+def test_krr_poly_needs_a_least_squares_base_model():
     with pytest.raises(ValueError, match="least-squares base"):
-        KRREnrichedModel(base="taylor", target="joint")
-    s = train(("krr_enriched", {"target": "joint"}))
+        KRREnrichedModel(base="taylor", krr_enriching="krr-poly")
+    taylor = ("krr_enriched", {"krr_enriching": "krr-poly"})
+    with pytest.raises(ValueError, match="least-squares base"):  # a Taylor mode's base is never replaced silently
+        TrainingConfig(atol=0.1, mode=SurrogateMode.TAYLOR_COV_HESS, local_model=taylor).components()
+    afinni = TrainingConfig(atol=0.1, mode=SurrogateMode.TAYLOR_COV_HESS, local_model="krr_enriched").components().local_model
+    assert afinni.base.name == "taylor" and afinni.krr_enriching == "sequential"
+    s = train(("krr_enriched", {"krr_enriching": "krr-poly"}))
     loaded = AdaptiveSurrogate.load_model(s.save_model(Path(tempfile.mkdtemp()) / "joint"))
     np.testing.assert_array_equal(host(loaded.predict(xp.asarray(X_QUERY))[0]), host(s.predict(xp.asarray(X_QUERY))[0]))
+
+
+def greedy_pivoted_cholesky(K, first, tol, cap):
+    """Dense reference: pivots, factor and residual variances of one leaf's kernel matrix ``K``."""
+    n = len(K)
+    Psi, resid, pivots = np.zeros((n, 0)), np.ones(n), []
+    s = first
+    while len(pivots) < cap and resid[s] > tol:
+        col = (K[:, s] - Psi @ Psi[s]) / np.sqrt(resid[s])
+        Psi, pivots = np.c_[Psi, col], pivots + [s]
+        resid = np.maximum(resid - col**2, 0.0)
+        resid[s] = 0.0
+        s = int(np.argmax(resid))
+    return np.array(pivots), Psi, resid
+
+
+@pytest.mark.parametrize("tol, cap", [(1e-4, 40), (1e-12, 15)])
+def test_the_pivoted_cholesky_matches_a_dense_greedy_factorization(tol, cap):
+    data, _ = jump_leaves(K=3)
+    kern = KRR_KERNELS["matern52"]
+    W = np.linalg.cholesky(host(data.trust_matrix)).transpose(0, 2, 1)  # W^T W = T
+    labels, starts, counts = host(data.labels), host(data.starts), host(data.counts)
+    Z = np.einsum("nab,nb->na", W[labels], host(data.X))
+    first = starts + np.array([3, 0, 7])
+    Psi, pivots, rank = (host(v) for v in _pivoted_cholesky(xp.asarray(Z), xp.asarray(first), data.labels, data.starts, kern,
+                                                             xp.full(3, tol), xp.full(3, cap), 40))  # fmt: skip
+    for k in range(3):
+        rows = slice(starts[k], starts[k] + counts[k])
+        K = host(kern(xp.asarray(np.sum((Z[rows, None] - Z[rows]) ** 2, axis=2))))
+        ref_piv, ref_psi, ref_resid = greedy_pivoted_cholesky(K, first[k] - starts[k], tol, cap)
+        r = int(rank[k])
+        assert r == len(ref_piv) and r <= cap and (r == cap or ref_resid.max() <= tol)
+        np.testing.assert_array_equal(pivots[k, :r] - starts[k], ref_piv)
+        np.testing.assert_allclose(Psi[rows, :r], ref_psi, atol=1e-9)
+        assert not np.any(Psi[rows, r:]) and np.all(pivots[k, r:] == starts[k])
+        # The pivots' columns of K are reproduced exactly (up to round-off): Psi Psi^T[:, S] = K[:, S].
+        np.testing.assert_allclose(Psi[rows, :r] @ Psi[pivots[k, :r], :r].T, K[:, ref_piv], atol=1e-9)
+
+
+def test_a_leafs_fit_does_not_depend_on_the_other_leaves_of_the_batch():
+    from src.components.local_models import ClusterFitData
+
+    data, params = jump_leaves(K=3)
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, krr_enriching="krr-poly")
+    with pytest.raises(ValueError, match="krr_enriching"):  # no plan default outside TrainingConfig
+        KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200).finalize(data, params)
+    full = model.finalize(data, params)
+    n = int(host(data.counts)[0])
+    rows = slice(n, 2 * n)  # the middle leaf alone
+    alone = ClusterFitData(X=data.X[rows], F=data.F[rows], G=None, labels=data.labels[rows] - 1, starts=data.starts[:1],
+                           counts=data.counts[1:2], centroids=data.centroids[1:2], f_c=data.f_c[1:2], g_c=None,
+                           trust_matrix=data.trust_matrix[1:2])  # fmt: skip
+    one = model.finalize(alone, {k: v[1:2] for k, v in params.items()})
+    for name in ("krr_alpha", "krr_centers", "krr_rank", "krr_active", "coef"):
+        np.testing.assert_array_equal(host(one[name])[0], host(full[name])[1])
+
+
+def test_the_nystrom_solve_gives_the_restricted_krr_coefficients_of_its_centres():
+    """alpha from (Psi^T Psi + lambda I) beta = Psi^T r, alpha = L^-T beta, against (Phi^T Phi + lambda K_zz) alpha = Phi^T r."""
+    data, params = jump_leaves(K=3)
+    model = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, fallback=False,
+                             krr_enriching="sequential")  # fmt: skip
+    final = model.finalize(data, params)
+    kern = KRR_KERNELS[model.kernel]
+    X, labels = host(data.X), host(data.labels)
+    resid = host(data.F - model.base.evaluate({**params, "centroids": data.centroids}, data.X, data.labels))[:, 0]
+    for k in range(3):
+        rows, r = labels == k, int(host(final["krr_rank"])[k])
+        W, C = host(final["krr_whiten"])[k], host(final["krr_centers"])[k, :r]
+        Phi = host(kern(xp.asarray(np.sum(((X[rows] @ W.T)[:, None] - C) ** 2, axis=2))))
+        Kzz = host(kern(xp.asarray(np.sum((C[:, None] - C) ** 2, axis=2))))
+        # The same minimizer of |Phi alpha - r|^2 + lambda alpha^T K_zz alpha as an augmented least-squares
+        # problem: its normal equations square a condition number near the 1e10 target, so they would
+        # lose the digits this compares.
+        lam, R = host(final["krr_lambda"])[k], np.linalg.cholesky(Kzz).T
+        A = np.r_[Phi, np.sqrt(lam) * R]
+        ref = np.linalg.lstsq(A, np.r_[resid[rows], np.zeros(r)], rcond=None)[0]
+        alpha = host(final["krr_alpha"])[k, :r, 0]
+
+        def objective(a, Phi=Phi, r=resid[rows], lam=lam, Kzz=Kzz):
+            return np.sum((Phi @ a - r) ** 2) + lam * a @ Kzz @ a
+
+        assert objective(alpha) <= objective(ref) * (1 + 1e-9)
+        np.testing.assert_allclose(Phi @ alpha, Phi @ ref, rtol=0, atol=1e-7 * np.abs(resid).max())
+
+
+@pytest.mark.parametrize("kernel", sorted(KRR_KERNELS))
+def test_each_leafs_lambda_sets_the_condition_number_from_the_largest_eigenvalue_of_its_kernel_matrix(kernel):
+    from src.components.local_models import _KRR_CHOLESKY_TOL, _KRR_CONDITION_TARGET
+
+    data, params = jump_leaves(K=3)
+    final = KRREnrichedModel(base=("quadratic_lsq", {"fit": "lstsq"}), points_per_leaf=200, kernel=kernel,
+                             krr_enriching="sequential").finalize(data, params)  # fmt: skip
+    W, labels, X = host(final["krr_whiten"]), host(data.labels), host(data.X)
+    kern = KRR_KERNELS[kernel]
+    for k in range(3):
+        Z = X[labels == k] @ W[k].T
+        mu = np.linalg.eigvalsh(host(kern(xp.asarray(np.sum((Z[:, None] - Z) ** 2, axis=2)))))[-1]
+        est = host(final["krr_lambda"])[k] * _KRR_CONDITION_TARGET
+        # mu_max of Psi^T Psi: below K's, by at most trace(K - Psi Psi^T) <= n tol, and the power
+        # iteration converged (the bound is loose by orders of magnitude).
+        assert mu - len(Z) * _KRR_CHOLESKY_TOL <= est <= mu * (1 + 1e-12)
+        assert est == pytest.approx(mu, rel=1e-5)

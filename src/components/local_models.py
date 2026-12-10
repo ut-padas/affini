@@ -48,14 +48,12 @@ from src.components.modes import SurrogateMode
 from src.components.registry import ComponentSpec, Registry
 from src.core.clusters import ParamSpec
 from src.numerics import (
-    GOLDEN,
     TINY_EPS,
     count_groups,
     det_einsum,
     det_matmul,
     grouped_cross,
     lstsq_auto,
-    mix64,
     reduce_max_1d,
     reduce_sum_1d,
     repeats,
@@ -63,7 +61,6 @@ from src.numerics import (
     run_fused_stats,
     segment_cross,
     solve_regularized_covariance_inplace,
-    sort_by_block_then_value,
     spd_solve,
     symmetric_point_covariance,
 )
@@ -105,7 +102,7 @@ class LocalModel(ABC):
     # Off for a model whose finalize only fits what fit left over (KRREnrichedModel).
     retest_after_finalize: bool = True
     # Whether ``fit`` is a least-squares fit in one basis, linear in ``F`` and output by output, so that
-    # fitting it to a matrix of columns projects them onto the basis (KRREnrichedModel's joint target).
+    # fitting it to a matrix of columns projects them onto the basis (KRREnrichedModel's krr-poly fit).
     linear_least_squares: bool = False
 
     # ART's split search fits children in ``features``; True means they need
@@ -405,7 +402,9 @@ class QuadraticLSQModel(LocalModel):
 
 
 # Kernels of KRREnrichedModel, as functions of q = (x - y)^T T (x - y), the squared distance in the
-# leaf's trust metric (T scaled so the leaf's farthest point from its centroid is at distance 1). finalize fits with these; prediction evaluates the same formulas compiled (KRR_KERNEL_IDS).
+# leaf's trust metric (T scaled so the leaf's farthest point from its centroid is at distance 1).
+# Each has k(0) = 1, which the pivoted Cholesky of finalize relies on. finalize fits with these;
+# prediction evaluates the same formulas compiled (KRR_KERNEL_IDS).
 KRR_KERNELS = {
     "gaussian": lambda q: xp.exp(-0.5 * q),
     "matern32": lambda q: (1.0 + np.sqrt(3.0) * xp.sqrt(q)) * xp.exp(-np.sqrt(3.0) * xp.sqrt(q)),
@@ -431,9 +430,9 @@ def _cpu_krr_correction():
         s3, s5 = math.sqrt(3.0), math.sqrt(5.0)
 
         @nb.njit(parallel=True, cache=True)
-        def correction(X, leaf, W, C, alpha, kid, out):  # pragma: no cover - compiled
+        def correction(X, leaf, W, C, alpha, rank, kid, out):  # pragma: no cover - compiled
             n, d = X.shape
-            p, fd = alpha.shape[1], alpha.shape[2]
+            fd = alpha.shape[2]
             for i in nb.prange(n):
                 k = leaf[i]
                 z = np.empty(d)
@@ -444,7 +443,7 @@ def _cpu_krr_correction():
                     z[a] = s
                 for f in range(fd):
                     out[i, f] = 0.0
-                for j in range(p):
+                for j in range(rank[k]):
                     q = 0.0
                     for c in range(d):
                         t = z[c] - C[k, j, c]
@@ -474,10 +473,20 @@ def _gpu_krr_correction():
     return _GPU_KRR_CORRECTION
 
 
-# What KRREnrichedModel fits: the base model's residuals (a correction added to it), the values
-# (a model of its own), or the values jointly with the base model's polynomial.
-KRR_TARGETS = ("residuals", "values", "joint")
-_KRR_CHUNK_ELEMENTS = 1 << 24  # bound on one finalize chunk's (rows x centres) kernel matrix
+# How KRREnrichedModel combines the kernel with the base model's polynomial: both fitted together
+# ("krr-poly"), the kernel fitted to the polynomial's residuals ("sequential"), or the kernel alone
+# fitted to the values ("kernel_only").
+KRR_ENRICHING = ("krr-poly", "sequential", "kernel_only")
+_KRR_CHUNK_ELEMENTS = 1 << 24  # bound on one finalize chunk's (rows x centres) Nystrom factor
+# Provisional rules of KRREnrichedModel.finalize, to be replaced: the pivoted Cholesky stops at this largest
+# residual variance (an absolute level, since k(0) = 1), to become an acceptable low-rank error of K; and
+# lambda = mu_max(K) / _KRR_CONDITION_TARGET, the condition number of the solved system, to be derived
+# from the floating-point format (the fit is float64).
+_KRR_CHOLESKY_TOL = 1e-4
+_KRR_CONDITION_TARGET = 1e10
+# Power iterations for mu_max from Psi^T 1, the ones vector in K's coordinates: K's entries are positive, so
+# its leading eigenvector is too, and the ones vector lies close to it (2 iterations reach about 1e-5).
+_KRR_POWER_ITERATIONS = 4
 
 
 def _segment_max_columns(vals: Array, starts: Array) -> Array:
@@ -497,66 +506,129 @@ def _squared_distances(Z: Array, C: Array) -> Array:
     return q
 
 
+def _segment_argmax(vals: Array, labels: Array, starts: Array) -> Array:
+    """(K,) row of each block's largest value, the lowest row on a tie (exact: the maximum is one of the values)."""
+    best = reduce_max_1d(vals, starts)
+    neg_pos = -(xp.arange(vals.shape[0]) - starts[labels]).astype(xp.float64)
+    return starts - reduce_max_1d(xp.where(vals == best[labels], neg_pos, -xp.inf), starts).astype(xp.int64)
+
+
+def _pivoted_cholesky(Z: Array, first: Array, labels: Array, starts: Array, kern, tol: Array, caps: Array,
+                      p: int) -> tuple[Array, Array, Array]:  # fmt: skip
+    """
+    Greedy pivoted partial Cholesky of every leaf's kernel matrix ``K`` (between the leaf's rows of
+    ``Z``, the whitened points), batched over the leaves, without forming ``K``: ``(Psi, pivots,
+    rank)``, with ``Psi`` (n, p) such that ``Psi Psi^T`` is the Nystrom approximation of ``K`` from
+    the pivots' columns, ``pivots`` (K, p) rows and ``rank`` (K,). Columns of ``Psi`` past a leaf's
+    rank are zero on its rows, and pivots past it are the leaf's first row.
+
+    The first pivot is ``first`` (K,); each later one is the leaf's row of largest residual variance
+    ``diag(K - Psi Psi^T)``, the lowest on a tie. That is column-pivoted QR of ``K^1/2``, and it
+    spreads the pivots over the leaf: each is the point the pivots so far explain least. A leaf stops
+    once its largest residual variance is at most ``tol`` (K,) or its rank reaches ``caps`` (K,), so
+    the pivots' kernel matrix ``L L^T`` (``L = Psi[pivots]``) has ``L_jj^2 > tol``. Every reduction
+    is per leaf, so a leaf's pivots and bits do not depend on the other leaves of the batch. Assumes
+    ``k(0) = 1``, as every kernel of ``KRR_KERNELS`` has.
+    """
+    n, K = Z.shape[0], starts.shape[0]
+    resid = xp.ones(n)  # diag(K - Psi Psi^T)
+    Psi = xp.zeros((n, p))
+    pivots = xp.repeat(starts[:, None], p, axis=1)
+    rank = xp.zeros(K, dtype=xp.int64)
+    for j in range(p):
+        piv = first if j == 0 else _segment_argmax(resid, labels, starts)
+        active = (rank < caps) & (resid[piv] > tol)
+        if not bool(xp.any(active)):
+            break
+        col = kern(_squared_distances(Z, Z[piv][labels][:, None, :])[:, 0])  # K[:, pivot]
+        if j:
+            col = col - det_einsum("nab,nb->na", xp.ascontiguousarray(Psi[:, None, :j]),
+                                   xp.ascontiguousarray(Psi[piv[labels], :j]))[:, 0]  # fmt: skip
+        scale = xp.where(active, 1.0 / xp.sqrt(xp.where(active, resid[piv], 1.0)), 0.0)
+        Psi[:, j] = col * scale[labels]
+        resid = xp.maximum(resid - Psi[:, j] ** 2, 0.0)
+        resid[piv[active]] = 0.0  # the pivot is explained exactly, up to round-off; never chosen again
+        pivots[:, j] = xp.where(active, piv, starts)
+        rank = rank + active
+    return Psi, pivots, rank
+
+
 @LOCAL_MODELS.register
 class KRREnrichedModel(LocalModel):
     """
     A base model (``fit``, the acceptance test and the splits unchanged) enriched on every deployed
-    leaf by restricted kernel ridge regression of its residuals:
-    ``f_hat(x) = f_base(x) + sum_j alpha_j k(q(x, z_j))``, with ``p`` centres ``z_j`` drawn
-    uniformly from the leaf's points and ``q = (x - z)^T T (x - z)`` the squared distance in the
-    leaf's trust metric. ``T`` is the kernel's length scale, so there is no length-scale setting: it
-    sets the kernel's orientation and its per-leaf scale, at which the leaf's farthest point from its
-    centroid is at distance 1 (between two points of the leaf ``q <= 4``).
+    leaf by restricted (Nystrom, or subset-of-regressors) kernel ridge regression:
+    ``f_hat(x) = f_base(x) + sum_j alpha_j k(q(x, z_j))``, with ``q = (x - z)^T T (x - z)`` the
+    squared distance in the leaf's trust metric. ``T`` is the kernel's length scale, so there is no
+    length-scale setting: it sets the kernel's orientation and its per-leaf scale, at which the leaf's
+    farthest point from its centroid is at distance 1 (between two points of the leaf ``q <= 4``).
 
-    ``finalize`` fits ``alpha`` on all of the leaf's points (restricted, or subset-of-regressors,
-    KRR): ``(Phi^T Phi + ridge n K_zz) alpha = Phi^T r``, with ``Phi`` (n, p) the kernel between the
-    points and the centres, ``K_zz`` (p, p) between the centres and ``r`` the base model's residuals.
-    ``alpha = 0`` is feasible, so the squared residual over the leaf's points cannot grow, but a single
+    ``finalize`` fits every leaf on its ``n`` points. The centres ``z_j`` are the pivots of a greedy
+    pivoted partial Cholesky of the leaf's kernel matrix ``K`` (``_pivoted_cholesky``): the first is
+    the point nearest the centroid, each next the point the centres so far explain least, which
+    spreads them over the leaf. The leaf adds centres until the largest residual variance
+    ``diag(K - Psi Psi^T)`` is at most ``_KRR_CHOLESKY_TOL``, or until ``p_max = floor(max_center_fraction
+    m)`` centres (or its ``n`` points); ``krr_rank`` is the number it uses. The ridge is the leaf's own,
+    ``lambda = mu_max / _KRR_CONDITION_TARGET`` (``krr_lambda``), so the solved system's condition
+    number is about the target: ``mu_max`` is the largest eigenvalue of ``Psi^T Psi``, which is that of
+    ``Psi Psi^T`` and so within ``trace(K - Psi Psi^T) <= n _KRR_CHOLESKY_TOL`` of ``K``'s, estimated
+    by power iteration (``_KRR_POWER_ITERATIONS``, an underestimate) from ``Psi^T 1``.
+
+    With ``Psi`` (n, p) the Nystrom factor and ``L = Psi[pivots]`` lower triangular,
+    ``K_zz = L L^T`` and ``Phi = Psi L^T`` (``Phi`` the kernel between the points and the centres), so
+    the restricted KRR system ``(Phi^T Phi + lambda K_zz) alpha = Phi^T r`` is
+    ``(Psi^T Psi + lambda I) beta = Psi^T r`` with ``alpha = L^-T beta``, and the model at the leaf's
+    points is ``Psi beta``. That system is better conditioned than the one in ``alpha``: it holds no
+    ``K_zz``, and ``L_jj^2 > _KRR_CHOLESKY_TOL``.
+
+    ``krr_enriching`` says what the kernel fits; ``TrainingConfig`` picks the plan's default when it is
+    ``None`` (``"krr-poly"`` for ART, ``"sequential"`` for AFINNI, whose leaves also predict outside
+    their trust regions, where the jointly fitted polynomial extrapolates poorly):
+
+    - ``"krr-poly"`` (the KRR-poly model of Ghosh et al., arXiv:2308.07418): the base
+      model's polynomial and the kernel together, minimizing
+      ``|Phi alpha + P mu - y|^2 + lambda alpha^T K_zz alpha`` over both, with ``P`` the base model's
+      basis at the points and ``y`` the values. Eliminating ``mu`` replaces ``Psi`` by its part
+      orthogonal to the basis, ``Psi_Q = Psi - P P^+ Psi``:
+      ``(Psi_Q^T Psi_Q + lambda I) beta = Psi_Q^T r``, then ``mu = P^+ (y - Psi beta)``. Both
+      projections are the base model's own ``fit`` (of the columns of ``Psi``, and of
+      ``y - Psi beta``), so ``mu`` replaces the base model's columns in its own coordinates and a leaf
+      still predicts base model plus correction. It needs a base model with ``linear_least_squares``
+      (``affine_lsq``, ``quadratic_lsq``); with any other the constructor raises, so the choice of a
+      different base model is never silent.
+    - ``"sequential"``: the kernel fitted to the base model's residuals ``r``, the first step of
+      alternating between the two.
+    - ``"kernel_only"``: the kernel fitted to the values, and a deployed leaf's output is the KRR model
+      alone, ``f_hat(x) = sum_j alpha_j k(q(x, z_j))``.
+
+    The acceptance test and the splits use the base fit alone, so the tree is always the base model's.
+    ``alpha = 0`` is feasible, so the squared error over the leaf's points cannot grow, but a single
     point's can (a leaf across a discontinuity rings). With ``fallback`` (the default), an output whose
-    largest residual at the leaf's points grows keeps the base model alone (``alpha = 0`` for it), so
-    no deployed leaf is worse at its own points than its base model; the leaf is therefore not
-    re-tested and split (``retest_after_finalize``).
+    largest error at the leaf's points grows keeps the base model alone (``alpha = 0`` for it, and for
+    ``"krr-poly"`` the base fit's columns on a leaf with no active output), so no deployed leaf is
+    worse at its own points than its base model; the leaf is therefore not re-tested and split
+    (``retest_after_finalize``).
 
-    ``target="values"`` fits the KRR model to the function values instead of the residuals, and a
-    deployed leaf's output is that model alone, ``f_hat(x) = sum_j alpha_j k(q(x, z_j))``: the base
-    model serves only the acceptance test and the splits (and, with ``fallback``, the outputs where
-    the KRR model's largest error at the leaf's points exceeds the base model's).
-
-    ``target="joint"`` fits the base model's polynomial and the kernel together, minimizing
-    ``|Phi alpha + P mu - y|^2 + ridge n alpha^T K_zz alpha`` over both, with ``P`` the base model's
-    basis at the points and ``y`` the values; the residual target is the first step of alternating
-    between the two. Eliminating ``mu`` leaves the residual target's system with ``Phi`` replaced by
-    its part orthogonal to the basis, ``Phi_Q = Phi - P P^+ Phi``:
-    ``(Phi_Q^T Phi_Q + ridge n K_zz) alpha = Phi_Q^T r``, then ``mu = P^+ (y - Phi alpha)``. Both
-    projections are the base model's own ``fit`` (of the columns of ``Phi``, and of
-    ``y - Phi alpha``), so ``mu`` replaces the base model's columns in its own coordinates and a leaf
-    still predicts base model plus correction. It needs a base model with ``linear_least_squares``
-    (``affine_lsq``, ``quadratic_lsq``). The acceptance test and the splits use the base fit alone,
-    so the tree is the residual target's; the fallback compares the joint model with the base fit,
-    and a leaf with no active output keeps the base fit's columns.
-
-    ``p`` is ``n_centers``, or ``floor(center_fraction m)`` for ``m`` the points every leaf holds:
-    ``TrainingConfig`` sets ``n_centers`` from ``min_pts_per_cluster`` (AFINNI) or
-    ``points_per_feature`` from ``art.sample_multiplier`` (ART, ``m = ceil(points_per_feature x
-    n_features(d))``). A leaf with fewer than ``p`` points uses all of them, the rest of its
-    ``p`` slots holding ``alpha = 0``. The centres are each leaf's points ranked by a hash of their
-    coordinates (``seed``), so the choice does not depend on the batch, the rank or the call order.
+    ``m`` is the points every leaf holds: ``TrainingConfig`` sets ``points_per_leaf`` from
+    ``min_pts_per_cluster`` (AFINNI) or ``points_per_feature`` from ``art.sample_multiplier`` (ART,
+    ``m = ceil(points_per_feature x n_features(d))``).
 
     Columns besides the base model's: ``krr_whiten`` (d, d), ``W`` with ``W^T W = T``, so that
-    ``q(x, y) = |W x - W y|^2``; ``krr_centers`` (p, d), the centres as ``W z_j``; ``krr_alpha``
-    (p, fd); per output, the largest absolute error over the leaf's points of the base model and of
-    the deployed model, ``krr_max_abs_before`` and ``krr_max_abs_after`` (fd), and ``krr_active``
-    (fd), whether the KRR model is used. A system that is not positive definite keeps ``alpha = 0``
-    (the base model alone, inactive).
+    ``q(x, y) = |W x - W y|^2``; ``krr_centers`` (p_max, d), the centres as ``W z_j``; ``krr_alpha``
+    (p_max, fd); ``krr_lambda``, the leaf's ridge; ``krr_rank``, the centres the leaf uses (its first ``krr_rank`` slots; the rest hold
+    zeros and are never read); per output, the largest absolute error over the leaf's points of the
+    base model and of the deployed model, ``krr_max_abs_before`` and ``krr_max_abs_after`` (fd), and
+    ``krr_active`` (fd), whether the KRR model is used. A system that is not positive definite keeps
+    ``alpha = 0`` (the base model alone, inactive).
     """
 
     name = "krr_enriched"
     needs_trust_matrix = True
     retest_after_finalize = False
 
-    def __init__(self, base: ComponentSpec = None, center_fraction: float = 0.1, n_centers: int | None = None,
-                 points_per_feature: float | None = None, ridge: float = 1e-6, kernel: str = "gaussian",
-                 seed: int = 0, fallback: bool = True, target: str = "residuals"):  # fmt: skip
+    def __init__(self, base: ComponentSpec = None, max_center_fraction: float = 0.5, points_per_leaf: int | None = None,
+                 points_per_feature: float | None = None, kernel: str = "gaussian",
+                 fallback: bool = True, krr_enriching: str | None = None):  # fmt: skip
         if isinstance(base, list):  # a (name, settings) pair read back from JSON
             base = tuple(base)
         self.base_spec = base
@@ -565,19 +637,18 @@ class KRREnrichedModel(LocalModel):
             raise ValueError("KRREnrichedModel needs a base model that is not itself KRR-enriched.")
         if kernel not in KRR_KERNELS:
             raise ValueError(f"Unknown KRR kernel {kernel!r}; choose one of {sorted(KRR_KERNELS)}.")
-        if not 0 < center_fraction <= 1:
-            raise ValueError(f"center_fraction must be in (0, 1]; got {center_fraction!r}.")
-        if n_centers is not None and int(n_centers) < 1:
-            raise ValueError(f"n_centers must be >= 1; got {n_centers!r}.")
-        if target not in KRR_TARGETS:
-            raise ValueError(f"target must be one of {KRR_TARGETS}; got {target!r}.")
-        if target == "joint" and not self.base.linear_least_squares:
-            raise ValueError(f"target='joint' needs a least-squares base model (affine_lsq, quadratic_lsq); got {self.base.name!r}.")
-        if not ridge > 0:
-            raise ValueError(f"ridge must be > 0; got {ridge!r}.")
-        self.center_fraction, self.ridge, self.kernel, self.seed = float(center_fraction), float(ridge), kernel, int(seed)
-        self.fallback, self.target = bool(fallback), target
-        self.n_centers = None if n_centers is None else int(n_centers)
+        if not 0 < max_center_fraction <= 1:
+            raise ValueError(f"max_center_fraction must be in (0, 1]; got {max_center_fraction!r}.")
+        if points_per_leaf is not None and int(points_per_leaf) < 1:
+            raise ValueError(f"points_per_leaf must be >= 1; got {points_per_leaf!r}.")
+        if krr_enriching is not None and krr_enriching not in KRR_ENRICHING:
+            raise ValueError(f"krr_enriching must be one of {KRR_ENRICHING}; got {krr_enriching!r}.")
+        if krr_enriching == "krr-poly" and not self.base.linear_least_squares:
+            raise ValueError(f"krr_enriching='krr-poly' (ART's default) needs a least-squares base model (affine_lsq, "
+                             f"quadratic_lsq); got {self.base.name!r}. Choose one, or krr_enriching='sequential'.")  # fmt: skip
+        self.max_center_fraction, self.kernel = float(max_center_fraction), kernel
+        self.fallback, self.krr_enriching = bool(fallback), krr_enriching
+        self.points_per_leaf = None if points_per_leaf is None else int(points_per_leaf)
         self.points_per_feature = None if points_per_feature is None else float(points_per_feature)
         # The base model's data needs and ART feature space are the enriched model's.
         self.needs_centroid_value = self.base.needs_centroid_value
@@ -586,18 +657,20 @@ class KRREnrichedModel(LocalModel):
         self.centred_features = self.base.centred_features
 
     def settings(self):
-        return {"base": (self.base.name, self.base.settings()), "center_fraction": self.center_fraction,
-                "n_centers": self.n_centers, "points_per_feature": self.points_per_feature, "ridge": self.ridge,
-                "kernel": self.kernel, "seed": self.seed, "fallback": self.fallback, "target": self.target}  # fmt: skip
+        return {"base": (self.base.name, self.base.settings()), "max_center_fraction": self.max_center_fraction,
+                "points_per_leaf": self.points_per_leaf, "points_per_feature": self.points_per_feature,
+                "kernel": self.kernel, "fallback": self.fallback,
+                "krr_enriching": self.krr_enriching}  # fmt: skip
 
-    def centers(self, d: int) -> int:
-        """``p``, the centres per leaf (see the class docstring)."""
-        if self.n_centers is not None:
-            return self.n_centers
-        if self.points_per_feature is None:
-            raise ValueError("KRREnrichedModel needs n_centers or points_per_feature; TrainingConfig sets one.")
-        m = int(np.ceil(self.points_per_feature * self.base.n_features(d)))
-        return max(1, int(self.center_fraction * m + 1e-9))
+    def max_centers(self, d: int) -> int:
+        """``p_max``, the most centres a leaf may use and the width of its centre columns (see the class docstring)."""
+        if self.points_per_leaf is not None:
+            m = self.points_per_leaf
+        elif self.points_per_feature is not None:
+            m = int(np.ceil(self.points_per_feature * self.base.n_features(d)))
+        else:
+            raise ValueError("KRREnrichedModel needs points_per_leaf or points_per_feature; TrainingConfig sets one.")
+        return max(1, int(self.max_center_fraction * m + 1e-9))
 
     def n_features(self, d):
         return self.base.n_features(d)
@@ -606,10 +679,11 @@ class KRREnrichedModel(LocalModel):
         return self.base.features(Z)
 
     def columns(self, d, fd):
-        p = self.centers(d)
+        p = self.max_centers(d)
         return {**self.base.columns(d, fd), "krr_whiten": ParamSpec((d, d)), "krr_centers": ParamSpec((p, d)),
-                "krr_alpha": ParamSpec((p, fd)), "krr_max_abs_before": ParamSpec((fd,)),
-                "krr_max_abs_after": ParamSpec((fd,)), "krr_active": ParamSpec((fd,), np.bool_)}  # fmt: skip
+                "krr_alpha": ParamSpec((p, fd)), "krr_rank": ParamSpec((), np.int64), "krr_lambda": ParamSpec(()),
+                "krr_max_abs_before": ParamSpec((fd,)), "krr_max_abs_after": ParamSpec((fd,)),
+                "krr_active": ParamSpec((fd,), np.bool_)}  # fmt: skip
 
     def fit(self, data):
         return self.base.fit(data)
@@ -617,29 +691,22 @@ class KRREnrichedModel(LocalModel):
     def finalize(self, data, params):
         if data.trust_matrix is None:
             raise RuntimeError("KRREnrichedModel.finalize needs the leaves' trust matrices.")
+        if self.krr_enriching is None:
+            raise ValueError("KRREnrichedModel needs krr_enriching; TrainingConfig sets the plan's default.")
         base_final = self.base.finalize(data, params)
-        K, (N, d), fd = int(data.counts.shape[0]), data.X.shape, data.F.shape[1]
-        p = self.centers(d)
+        K, d, fd = int(data.counts.shape[0]), data.X.shape[1], data.F.shape[1]
+        p = self.max_centers(d)
         base_params = {**params, **base_final, "centroids": data.centroids, "f": data.f_c}
         R = data.F - self.base.evaluate(base_params, data.X, data.labels)  # (N, fd) the base model's residuals
-        # W = Lambda^1/2 V^T from T = V Lambda V^T, so q(x, y) = |W x - W y|^2.
+        # W = Lambda^1/2 V^T from T = V Lambda V^T, so (x - y)^T T (x - y) = |W x - W y|^2.
         lam, V = xp.linalg.eigh(data.trust_matrix)
         W = xp.sqrt(xp.maximum(lam, 0.0))[:, :, None] * xp.swapaxes(V, 1, 2)
-        # Centres: each leaf's first p points in the order of a hash of their coordinates.
-        bits = xp.ascontiguousarray(data.X).view(xp.uint64)
-        h = xp.full(N, (self.seed * GOLDEN + 1) % 2**64, dtype=xp.uint64)
-        for j in range(d):
-            h = mix64(h ^ bits[:, j])
-        order = sort_by_block_then_value((h >> xp.uint64(11)).astype(xp.float64), data.labels)
-        slot = xp.minimum(xp.arange(p)[None, :], data.counts[:, None] - 1)  # (K, p), repeats past a small leaf's end
-        center_rows = order[data.starts[:, None] + slot]
-        valid = xp.arange(p)[None, :] < data.counts[:, None]
-        out = {"krr_whiten": W, "krr_centers": xp.empty((K, p, d)), "krr_alpha": xp.zeros((K, p, fd)),
-               "krr_active": xp.zeros((K, fd), dtype=bool),
+        out = {"krr_whiten": W, "krr_centers": xp.zeros((K, p, d)), "krr_alpha": xp.zeros((K, p, fd)),
+               "krr_rank": xp.zeros(K, dtype=xp.int64), "krr_lambda": xp.zeros(K), "krr_active": xp.zeros((K, fd), dtype=bool),
                "krr_max_abs_before": xp.empty((K, fd)), "krr_max_abs_after": xp.empty((K, fd))}  # fmt: skip
-        if self.target == "joint":  # the jointly fitted polynomial replaces the base fit's columns
+        if self.krr_enriching == "krr-poly":  # the jointly fitted polynomial replaces the base fit's columns
             out.update({k: xp.empty_like(params[k]) for k in self.base.columns(d, fd)})
-        # Chunks of whole leaves, so the (rows, p) kernel matrix stays bounded; a leaf's values do
+        # Chunks of whole leaves, so the (rows, p) Nystrom factor stays bounded; a leaf's values do
         # not depend on the chunk it falls in.
         ends = np.cumsum(np.asarray(to_host(data.counts), dtype=np.int64))
         rows_per_chunk = max(1, _KRR_CHUNK_ELEMENTS // max(1, p))
@@ -647,11 +714,11 @@ class KRREnrichedModel(LocalModel):
         while a < K:
             first = int(ends[a - 1]) if a else 0
             b = max(a + 1, int(np.searchsorted(ends, first + rows_per_chunk, side="right")))
-            self._fit_chunk(data, params, R, W, center_rows, valid, a, b, first, int(ends[b - 1]), out)
+            self._fit_chunk(data, params, R, W, a, b, first, int(ends[b - 1]), out)
             a = b
         return {**base_final, **out}
 
-    def _fit_chunk(self, data, params, R, W, center_rows, valid, a, b, lo, hi, out) -> None:
+    def _fit_chunk(self, data, params, R, W, a, b, lo, hi, out) -> None:
         """
         Fit leaves ``a:b`` (rows ``lo:hi``) into ``out``; ``R`` holds the base model's residuals and
         ``params`` its fitted columns.
@@ -660,10 +727,16 @@ class KRREnrichedModel(LocalModel):
         counts, starts = data.counts[a:b], data.starts[a:b] - lo
         labels = data.labels[lo:hi] - a
         X, F, centroids = data.X[lo:hi], data.F[lo:hi], data.centroids[a:b]
+        p = out["krr_alpha"].shape[1]
         Z = det_einsum("nab,nb->na", W[a:b][labels], X)  # whitened points (n, d)
-        Zc = Z[center_rows[a:b] - lo]  # whitened centres (k, p, d)
-        ok = valid[a:b]
-        Phi = kern(_squared_distances(Z, Zc[labels])) * ok[labels]  # (n, p); padded slots are 0
+        Zc = det_einsum("nab,nb->na", W[a:b], centroids)  # whitened centroids (k, d)
+        first = _segment_argmax(-_squared_distances(Z, Zc[labels][:, None, :])[:, 0], labels, starts)
+        tol = xp.full(counts.shape[0], _KRR_CHOLESKY_TOL)
+        Psi, pivots, rank = _pivoted_cholesky(Z, first, labels, starts, kern, tol, xp.minimum(counts, p), p)
+        used = xp.arange(p)[None, :] < rank[:, None]  # (k, p)
+        # L = Psi[pivots], lower triangular in exact arithmetic; a padded slot's row is the identity's,
+        # so its alpha equals its beta, which is zero (its column of Psi is).
+        L = xp.where(used[:, :, None] & xp.tri(p, dtype=bool), Psi[pivots], 0.0) + xp.eye(p) * (~used)[:, :, None]
         Rc = R[lo:hi]
 
         def base_fit(values):
@@ -672,52 +745,75 @@ class KRREnrichedModel(LocalModel):
                                                   centroids=centroids, f_c=None, g_c=None))  # fmt: skip
             return fitted, self.base.evaluate({**fitted, "centroids": centroids}, X, labels)
 
-        # The KRR model's features and what it fits. Joint: the part of Phi the base basis cannot
-        # represent, against the residuals (equal to it against the values, since Phi_Q^T P = 0, and
-        # smaller numbers).
-        Phi_fit = Phi - base_fit(Phi)[1] if self.target == "joint" else Phi
-        Y = F if self.target == "values" else Rc
+        def kernel_part(beta):
+            """The KRR model at the leaves' points, ``Phi alpha = Psi beta`` (n, fd)."""
+            return det_einsum("np,npf->nf", Psi, beta[labels])
+
+        # The features and what they fit. krr-poly: the part of Psi the base basis cannot represent,
+        # against the residuals (equal to it against the values, since Psi_Q^T P = 0, and smaller numbers).
+        Psi_fit = Psi - base_fit(Psi)[1] if self.krr_enriching == "krr-poly" else Psi
+        Y = F if self.krr_enriching == "kernel_only" else Rc
+        ones = xp.ones((Psi.shape[0], 1))
         if IS_CUPY_BACKEND:  # reproducible, batch-independent sums
-            G = segment_cross(Phi_fit, Phi_fit, starts, counts, symmetric=True)
-            B = segment_cross(Phi_fit, Y, starts, counts)
+            G = segment_cross(Psi_fit, Psi_fit, starts, counts, symmetric=True)
+            B = segment_cross(Psi_fit, Y, starts, counts)
+            G_K = G if Psi_fit is Psi else segment_cross(Psi, Psi, starts, counts, symmetric=True)
+            u = segment_cross(Psi, ones, starts, counts)[:, :, 0]
         else:
             groups = count_groups(counts, starts)
-            P_g = [Phi_fit[rows] for _, rows in groups]
+            P_g = [Psi_fit[rows] for _, rows in groups]
             G = grouped_cross(groups, P_g, P_g)
             B = grouped_cross(groups, P_g, [Y[rows] for _, rows in groups])
-        pair = ok[:, :, None] & ok[:, None, :]
-        Kzz = xp.where(pair, kern(_squared_distances(Zc, Zc[:, None])), 0.0)  # (k, p, p)
-        p = Zc.shape[1]
-        A = G + (self.ridge * counts.astype(xp.float64))[:, None, None] * Kzz
-        # A tiny diagonal for round-off, and 1 on a padded slot's diagonal, whose row is zero.
-        jitter = 1e-12 * xp.trace(A, axis1=1, axis2=2) / p + 1e-300
-        A = A + xp.eye(p) * xp.where(ok, jitter[:, None], 1.0)[:, :, None]
-        alpha = spd_solve(A, B)  # (k, p, fd)
-        solved = xp.all(xp.isfinite(alpha), axis=(1, 2))
+            K_g = P_g if Psi_fit is Psi else [Psi[rows] for _, rows in groups]
+            G_K = G if Psi_fit is Psi else grouped_cross(groups, K_g, K_g)
+            u = grouped_cross(groups, K_g, [ones[rows] for _, rows in groups])[:, :, 0]
+        # mu_max of Psi^T Psi (K's, to n _KRR_CHOLESKY_TOL) by power iteration from Psi^T 1; every
+        # product and dot is a deterministic batched one, so a leaf's lambda does not depend on its batch.
+        def dot(a, b):
+            return det_einsum("nab,nb->na", xp.ascontiguousarray(a[:, None, :]), xp.ascontiguousarray(b))[:, 0]
+
+        for _ in range(_KRR_POWER_ITERATIONS):
+            u = det_einsum("nab,nb->na", G_K, u)
+            u = u / xp.sqrt(xp.where(rank > 0, dot(u, u), 1.0))[:, None]
+        mu_max = dot(u, det_einsum("nab,nb->na", G_K, u)) / xp.where(rank > 0, dot(u, u), 1.0)
+        lam = xp.where(rank > 0, mu_max / _KRR_CONDITION_TARGET, 0.0)
+        # A rank-0 leaf's system is the identity, so it stays finite; such a leaf is never active.
+        beta = spd_solve(G + xp.where(rank > 0, lam, 1.0)[:, None, None] * xp.eye(p), B)  # (k, p, fd)
+        # alpha = L^-T beta by back substitution, one slot at a time, so every sum keeps its order.
+        alpha = xp.zeros_like(beta)
+        for j in range(p - 1, -1, -1):
+            s = beta[:, j]
+            if j < p - 1:
+                s = s - det_einsum("np,npf->nf", xp.ascontiguousarray(L[:, j + 1:, j]), xp.ascontiguousarray(alpha[:, j + 1:]))
+            alpha[:, j] = s / L[:, j, j][:, None]
+        solved = xp.all(xp.isfinite(beta), axis=(1, 2)) & xp.all(xp.isfinite(alpha), axis=(1, 2)) & (rank > 0)
+        beta = xp.where(solved[:, None, None], beta, 0.0)
         alpha = xp.where(solved[:, None, None], alpha, 0.0)
         before = _segment_max_columns(xp.abs(Rc), starts)  # the base model's
-        if self.target == "joint":
-            poly, P_mu = base_fit(F - det_einsum("np,npf->nf", Phi, alpha[labels]))
-            after = _segment_max_columns(xp.abs(F - P_mu - det_einsum("np,npf->nf", Phi, alpha[labels])), starts)
+        if self.krr_enriching == "krr-poly":
+            poly, P_mu = base_fit(F - kernel_part(beta))
+            after = _segment_max_columns(xp.abs(F - P_mu - kernel_part(beta)), starts)
         else:
-            after = _segment_max_columns(xp.abs(Y - det_einsum("np,npf->nf", Phi, alpha[labels])), starts)
+            after = _segment_max_columns(xp.abs(Y - kernel_part(beta)), starts)
         active = solved[:, None] & xp.ones_like(before, dtype=bool)
         if self.fallback:
             # An output whose largest error at the leaf's points grows keeps the base model alone.
             active = active & (after <= before)
-            if self.target == "joint" and not bool(xp.all(active | ~solved[:, None])):
+            if self.krr_enriching == "krr-poly" and not bool(xp.all(active | ~solved[:, None])):
                 # mu depends on alpha, so refit it without the dropped outputs' alpha; fitting is
                 # output by output, so the kept outputs' mu do not change.
-                poly = base_fit(F - det_einsum("np,npf->nf", Phi, xp.where(active[:, None, :], alpha, 0.0)[labels]))[0]
+                poly = base_fit(F - kernel_part(xp.where(active[:, None, :], beta, 0.0)))[0]
             alpha = xp.where(active[:, None, :], alpha, 0.0)
             after = xp.where(active, after, before)
-        if self.target == "joint":
+        if self.krr_enriching == "krr-poly":
             # A leaf with no active output keeps the base fit's own columns, bit for bit.
             keep = xp.any(active, axis=1)
             for k, v in poly.items():
                 out[k][a:b] = xp.where(keep.reshape((-1,) + (1,) * (v.ndim - 1)), v, params[k][a:b])
-        out["krr_centers"][a:b] = Zc
+        out["krr_centers"][a:b] = xp.where(used[:, :, None], Z[pivots], 0.0)
         out["krr_alpha"][a:b] = alpha
+        out["krr_rank"][a:b] = rank
+        out["krr_lambda"][a:b] = lam
         out["krr_active"][a:b] = active
         out["krr_max_abs_before"][a:b] = before
         out["krr_max_abs_after"][a:b] = after
@@ -731,6 +827,7 @@ class KRREnrichedModel(LocalModel):
         X = xp.ascontiguousarray(xp.asarray(X, dtype=xp.float64))
         ids = xp.ascontiguousarray(xp.asarray(cluster_ids, dtype=xp.int64))
         W, C, alpha = (xp.ascontiguousarray(params[k], dtype=xp.float64) for k in ("krr_whiten", "krr_centers", "krr_alpha"))
+        rank = xp.ascontiguousarray(params["krr_rank"], dtype=xp.int64)
         (n, d), (p, fd) = X.shape, alpha.shape[1:]
         out = xp.empty((n, fd))
         if n == 0:
@@ -738,17 +835,17 @@ class KRREnrichedModel(LocalModel):
         kid = KRR_KERNEL_IDS[self.kernel]
         if IS_CUPY_BACKEND:
             Z = xp.empty((n, d))  # each thread's whitened query
-            _gpu_krr_correction()(((n + 127) // 128,), (128,), (X, ids, W, C, alpha, Z, out, np.int64(n), np.int32(d),
+            _gpu_krr_correction()(((n + 127) // 128,), (128,), (X, ids, W, C, alpha, rank, Z, out, np.int64(n), np.int32(d),
                                                                 np.int32(p), np.int32(fd), np.int32(kid)))  # fmt: skip
         else:
-            _cpu_krr_correction()(X, ids, W, C, alpha, kid, out)
+            _cpu_krr_correction()(X, ids, W, C, alpha, rank, kid, out)
         return out
 
     def evaluate(self, params, X, cluster_ids):
         """
         The base model, plus the correction once ``finalize`` has fitted it (not in the acceptance
-        test; with ``target="joint"`` the base model's columns are the jointly fitted ones); with
-        ``target="values"``, the KRR model alone on every active output.
+        test; with ``krr_enriching="krr-poly"`` the base model's columns are the jointly fitted ones);
+        with ``"kernel_only"``, the KRR model alone on every active output.
         """
         out = self.base.evaluate(params, X, cluster_ids)
         if "krr_alpha" not in params:
@@ -757,7 +854,7 @@ class KRREnrichedModel(LocalModel):
             krr = self.correction(params, X, cluster_ids)
         else:  # (n, k) candidates: one column at a time, so no (n, k, p, d) gather is formed.
             krr = xp.stack([self.correction(params, X, cluster_ids[:, j]) for j in range(cluster_ids.shape[1])], axis=1)
-        if self.target != "values":
+        if self.krr_enriching != "kernel_only":
             return out + krr  # an inactive output has alpha = 0
         return xp.where(params["krr_active"][cluster_ids], krr, out)
 

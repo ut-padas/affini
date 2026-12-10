@@ -5,18 +5,18 @@ is the accuracy each leaf model gives and what it costs in training and inferenc
 
     SURROGATE_DEVICE=cpu SURROGATE_MPI=off .venv/bin/python scripts/compare_enriched_krr.py
     SURROGATE_DEVICE=cpu SURROGATE_MPI=off .venv/bin/python scripts/compare_enriched_krr.py \
-        --case rosenbrock:2 spherical_piecewise:3 --variants base krr_values --krr-settings '{"kernel": "matern52"}'
+        --case rosenbrock:2 spherical_piecewise:3 --variants base krr_kernel_only --krr-settings '{"kernel": "matern52"}'
     SURROGATE_DEVICE=cpu SURROGATE_MPI=off .venv/bin/python scripts/compare_enriched_krr.py --report-only
 
 Variants (``--variants``, all by default):
 
 - ``base``: each method's default local model (affine least squares);
-- ``krr_enriched``: ``local_model="krr_enriched"``, the affine fit plus a restricted KRR correction
-  of its residuals on every leaf;
-- ``krr_values``: ``local_model=("krr_enriched", {"target": "values"})``, a restricted KRR model of
-  the function values on every leaf, replacing the affine fit (which serves only the tree);
-- ``krr_joint``: ``local_model=("krr_enriched", {"target": "joint"})``, the affine fit and the KRR
-  correction fitted together, on the same tree.
+- ``krr_poly``: ``local_model=("krr_enriched", {"krr_enriching": "krr-poly"})`` (ART's default),
+  the affine fit and a restricted KRR correction fitted together on every leaf;
+- ``krr_sequential``: ``krr_enriching="sequential"`` (AFINNI's default), the affine fit plus a
+  restricted KRR correction of its residuals;
+- ``krr_kernel_only``: ``krr_enriching="kernel_only"``, a restricted KRR model of the function values,
+  replacing the affine fit (which serves only the tree).
 
 The KRR variants keep the affine fit on an output where KRR would raise the leaf's largest error
 at its own points (the fallback), and take ``--krr-settings`` (a JSON object) on top.
@@ -42,8 +42,9 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CASES = ("rosenbrock:2", "spherical_piecewise:2", "spherical_piecewise:3", "spherical_piecewise:4",
                  "rosenbrock:5", "spherical_piecewise:5", "lorenz96:5")  # fmt: skip
 # Variant -> KRREnrichedModel settings (None: each method's default local model).
-VARIANTS = {"base": None, "krr_enriched": {}, "krr_values": {"target": "values"}, "krr_joint": {"target": "joint"}}
-LABELS = {"base": "base", "krr_enriched": "KRR residual", "krr_values": "KRR values", "krr_joint": "KRR joint"}
+VARIANTS = {"base": None, "krr_poly": {"krr_enriching": "krr-poly"}, "krr_sequential": {"krr_enriching": "sequential"},
+            "krr_kernel_only": {"krr_enriching": "kernel_only"}}  # fmt: skip
+LABELS = {"base": "base", "krr_poly": "KRR-poly", "krr_sequential": "KRR sequential", "krr_kernel_only": "KRR kernel only"}
 METHODS = {"afinni": "AFINNI", "art": "ART"}
 
 
@@ -102,12 +103,14 @@ def report(args) -> str:
         f"`scripts/compare_enriched_krr.py`, CPU, one process. Settings of `scripts/bench_inference.py`: one root, "
         f"tolerance {args.tol:g}, {args.max_levels} levels, {args.n_test:,} uniform test points, fallback leaves. "
         f"Extra KRR settings: `{args.krr_settings}` (defaults: Gaussian kernel in the leaf's trust metric, "
-        f"`center_fraction` 0.1, ridge 1e-6, fallback on).",
+        f"`max_center_fraction` 0.5, fallback on).",
         "",
         "- **base**: each method's default local model (affine least squares).",
-        "- **KRR residual** (`krr_enriched`): the affine fit plus a restricted KRR correction of its residuals.",
-        "- **KRR values** (`krr_values`, `target=\"values\"`): a restricted KRR model of the function values alone.",
-        "- **KRR joint** (`krr_joint`, `target=\"joint\"`): the affine fit and the KRR correction fitted together.",
+        "- **KRR-poly** (`krr_poly`, ART's default): the affine fit and the KRR correction fitted together.",
+        "- **KRR sequential** (`krr_sequential`, AFINNI's default): the affine fit plus a restricted KRR correction of its residuals.",
+        "- **KRR kernel only** (`krr_kernel_only`): a restricted KRR model of the function values alone.",
+        "- *p*: centres per leaf, mean / max over the leaves (pivoted Cholesky, the same for every KRR variant), "
+        "and the cap `p_max`.",
         "- Every variant has the base model's tree (*same tree*: equal leaves and oracle evaluations). *gain*: base "
         "error / KRR error (above 1: KRR is more accurate). *Inside*: AFINNI's test points inside a trust region (ART: "
         "all of them). *On base / worse*: leaves that keep the affine fit for some output because KRR would raise "
@@ -125,8 +128,10 @@ def report(args) -> str:
             ref = e[present[0]]
             same = "yes" if all((e[v]["leaves"], e[v]["oracle_evals"]) == (ref["leaves"], ref["oracle_evals"])
                                 for v in present) else "**no**"  # fmt: skip
-            p = next((g(v, "krr_centers") for v in krr if g(v, "krr_centers") is not None), None)
-            row = [problem, str(d), fmt(ref["leaves"], "int"), same if len(present) > 1 else "–", fmt(p, "int")]
+            v_p = next((v for v in krr if g(v, "krr_centers_mean") is not None), None)
+            p = "–" if v_p is None else (f"{g(v_p, 'krr_centers_mean'):.1f} / {g(v_p, 'krr_centers_max')} "
+                                         f"(cap {g(v_p, 'krr_max_centers')})")  # fmt: skip
+            row = [problem, str(d), fmt(ref["leaves"], "int"), same if len(present) > 1 else "–", p]
             row += [fmt(g(v, "relative_l2")) for v in args.variants]
             row += [fmt(ratio(g("base", "relative_l2"), g(v, "relative_l2")), "x") for v in krr]
             row += [fmt(g(v, "relative_l2_inside")) for v in args.variants]

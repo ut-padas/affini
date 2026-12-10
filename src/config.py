@@ -332,21 +332,24 @@ class TrainingConfig:
     def _krr_enriched(self, model: KRREnrichedModel) -> KRREnrichedModel:
         """
         ``model`` with what the run decides: the mode's local model as its base when none was given
-        (ART's least squares solved as ``art.leaf_fit`` says), and its centres per leaf when neither
-        ``n_centers`` nor ``points_per_feature`` was given: ``center_fraction`` of
-        ``min_pts_per_cluster`` (AFINNI) or of ART's per-node sample (``art.sample_multiplier``
-        points per feature).
+        (ART's least squares solved as ``art.leaf_fit`` says), and the points every leaf holds, which
+        bound its centres, when neither ``points_per_leaf`` nor ``points_per_feature`` was given:
+        ``min_pts_per_cluster`` (AFINNI) or ART's per-node sample (``art.sample_multiplier`` points
+        per feature); and the plan's ``krr_enriching`` when none was given: ``"krr-poly"`` for ART,
+        ``"sequential"`` for AFINNI. ``"krr-poly"`` with a base that is not least squares raises.
         """
         settings = model.settings()
         base = model.base if model.base_spec is not None else local_model_for_mode(self.mode, second_order=self.store_hess)
         if self.algorithm == "art" and hasattr(base, "fit_method"):
             base = LOCAL_MODELS.create((base.name, {**base.settings(), "fit": self.art.leaf_fit}))
         settings["base"] = (base.name, base.settings())
-        if model.n_centers is None and model.points_per_feature is None:
+        if model.points_per_leaf is None and model.points_per_feature is None:
             if self.algorithm == "art":
                 settings["points_per_feature"] = float(self.art.sample_multiplier)
             else:
-                settings["n_centers"] = max(1, int(model.center_fraction * self.min_pts_per_cluster + 1e-9))
+                settings["points_per_leaf"] = int(self.min_pts_per_cluster)
+        if model.krr_enriching is None:
+            settings["krr_enriching"] = "krr-poly" if self.algorithm == "art" else "sequential"
         return KRREnrichedModel(**settings)
 
     def components(self) -> Components:

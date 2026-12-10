@@ -532,25 +532,41 @@ by name receive matching configuration values (`min_pts_per_cluster`, `atol`/`rt
 
 `local_model="krr_enriched"` (`KRREnrichedModel`) keeps a base model's fit, acceptance test
 and splits, so the tree is the base model's, and adds on every deployed leaf a restricted
-kernel ridge regression of the base model's residuals:
-`f_hat(x) = f_base(x) + sum_j alpha_j k((x - z_j)^T T (x - z_j))`. The `p` centres `z_j` are
-drawn uniformly from the leaf's points, and `T` is the leaf's trust matrix, which serves as the
-kernel's length scale: its orientation and scale follow the leaf's shape, the leaf's farthest
-point from its centroid being at distance 1, so there is no length-scale setting. Both AFINNI and ART use it.
+(Nystrom) kernel ridge regression: `f_hat(x) = f_base(x) + sum_j alpha_j k((x - z_j)^T T (x - z_j))`.
+`T` is the leaf's trust matrix, which serves as the kernel's length scale: its orientation and
+scale follow the leaf's shape, the leaf's farthest point from its centroid being at distance 1, so
+there is no length-scale setting. Both AFINNI and ART use it.
+
+The centres `z_j` and their number `p` are chosen per leaf by a greedy pivoted partial Cholesky of
+the leaf's kernel matrix `K` (column-pivoted QR of `K^1/2`): the first centre is the point nearest
+the centroid, and each next one the point the centres so far explain least, which spreads them over
+the leaf. A leaf adds centres until the largest residual variance `diag(K - K_nz K_zz^-1 K_zn)` is at
+most 1e-4, or until `p_max = floor(max_center_fraction * m)`; `leaf_params["krr_rank"]` holds each
+leaf's `p`. The centres depend on the points and the kernel only, not on the function values.
+
+The ridge is the leaf's own, set from its kernel matrix so the solved system's condition number is
+about 1e10: `lambda = mu_max / 1e10` (`leaf_params["krr_lambda"]`), with `mu_max` the largest
+eigenvalue of the Nystrom approximation of `K`, by power iteration from the ones vector. Both
+the 1e-4 tolerance and the 1e10 target are fixed for now (`_KRR_CHOLESKY_TOL`,
+`_KRR_CONDITION_TARGET` in `src/components/local_models.py`), with no setting.
 
 ```python
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model="krr_enriched")       # defaults
 config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model=("krr_enriched", {
     "kernel": "matern52",        # "gaussian" (default), "matern32", "matern52": KRR_KERNELS
-    "center_fraction": 0.2,      # p = floor(center_fraction * m); default 0.1
-    "ridge": 1e-6,               # (Phi^T Phi + ridge * n * K_zz) alpha = Phi^T r
+    "max_center_fraction": 0.2,  # p_max = floor(max_center_fraction * m); default 0.5
+    "krr_enriching": "krr-poly", # "krr-poly" (ART's default), "sequential" (AFINNI's), "kernel_only"
     "base": ("affine_lsq", {}),  # default: the mode's local model
 }))
 ```
 
 - `m` is the points every leaf holds: `min_pts_per_cluster` for AFINNI, ART's per-node sample
-  `ceil(sample_multiplier * n_features)`. `n_centers` sets `p` directly. A leaf with fewer than
-  `p` points uses all of them.
+  `ceil(sample_multiplier * n_features)`; `points_per_leaf` sets it directly. A leaf with fewer
+  than `p_max` points may use all of them.
+- With `Psi` (n, p) the Nystrom factor (`Psi Psi^T` approximates `K`) and `L = Psi[pivots]`, the
+  restricted KRR system `(Phi^T Phi + lambda K_zz) alpha = Phi^T r` (`Phi` the kernel between the
+  points and the centres) is solved as `(Psi^T Psi + lambda I) beta = Psi^T r`, `alpha = L^-T beta`:
+  the same coefficients, from a better conditioned system.
 - The leaves are not re-tested after the correction: `alpha = 0` is feasible, so the squared
   residual over the leaf's points cannot grow. A single point's error still can (a leaf across a
   discontinuity rings), so with `fallback=True` (the default) an output whose largest error at the
@@ -558,17 +574,24 @@ config = TrainingConfig(atol=1e-3, rtol=1e-3, local_model=("krr_enriched", {
   outputs use KRR, and `krr_max_abs_before` / `krr_max_abs_after` hold the largest error per leaf
   and output of the base model and of the deployed one. On ART, `validation_samples` checks the
   corrected leaves on fresh points.
-- `target="values"` fits the KRR model to the function values instead of the residuals and uses
-  it alone on the leaf (the base model then serves only the tree and the fallback).
-- `target="joint"` fits the base model's polynomial and the kernel together, minimizing
-  `|Phi alpha + P mu - y|^2 + ridge * n * alpha^T K_zz alpha` over both (`P` the base model's
-  basis), instead of the kernel on the residuals of a polynomial fitted first; the jointly fitted
-  polynomial replaces the base fit's coefficients on the leaf. It needs a least-squares base model
-  (`affine_lsq`, `quadratic_lsq`), and builds the same tree as the residual target.
-  `scripts/compare_enriched_krr.py` compares the three targets with the base model on the
-  inference benchmark's cases.
-- Each leaf stores `p (d + fd) + d^2` more numbers, and every prediction evaluates `p` kernels
-  per candidate leaf: prediction chunks shrink to keep the gathered parameters within 256 MB.
+- `krr_enriching` says what the kernel fits:
+  - `"krr-poly"` (ART's default, the KRR-poly model of [arXiv:2308.07418](https://arxiv.org/abs/2308.07418))
+    fits the base model's polynomial and the kernel together, minimizing
+    `|Phi alpha + P mu - y|^2 + lambda alpha^T K_zz alpha` over both (`P` the base model's basis);
+    the jointly fitted polynomial replaces the base fit's coefficients on the leaf. It needs a
+    least-squares base model (`affine_lsq`, `quadratic_lsq`); with any other, e.g. a Taylor
+    mode's, training raises instead of switching silently.
+  - `"sequential"` (AFINNI's default) fits the kernel to the residuals of the polynomial fitted
+    first. AFINNI's leaves also predict outside their trust regions, where the jointly fitted
+    polynomial of `"krr-poly"` extrapolates poorly.
+  - `"kernel_only"` fits the kernel to the function values and uses it alone on the leaf (the base
+    model then serves only the tree and the fallback).
+
+  All three build the same tree and the same centres. `scripts/compare_enriched_krr.py` compares
+  them with the base model on the inference benchmark's cases.
+- Each leaf stores `p_max (d + fd) + d^2` more numbers, and every prediction evaluates the leaf's
+  `p` kernels per candidate leaf: prediction chunks shrink to keep the gathered parameters within
+  256 MB.
 
 ### Writing a component
 

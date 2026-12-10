@@ -16,13 +16,15 @@ __device__ double krr_kernel(double q, int kid) {
 }
 
 // One thread per query i, leaf k = leaf[i]: z = W_k x_i (written to Z[i], the thread's own row), then
-// out[i] = sum_j alpha_kj kernel(|z - c_kj|^2) over the leaf's p centres, every sum in index order.
+// out[i] = sum_j alpha_kj kernel(|z - c_kj|^2) over the leaf's first rank[k] centres (the slots past
+// them are padding, never read), every sum in index order.
 // Each output's bits depend on the query and its leaf only, not on the batch. Not bit-identical to the
 // NumPy reference (KRR_KERNELS on whole arrays): the compiler may fuse products and sums, which
-// training does not depend on, since finalize fits from its own kernel matrix.
+// training does not depend on, since finalize fits from its own kernel columns.
 extern "C" __global__ void krr_correction(const double* X, const long long* leaf, const double* W,
-                                          const double* C, const double* alpha, double* Z, double* out,
-                                          long long n, int d, int p, int fd, int kid) {
+                                          const double* C, const double* alpha, const long long* rank,
+                                          double* Z, double* out, long long n, int d, int p, int fd,
+                                          int kid) {
     long long i = (long long)blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= n) return;
     const long long k = leaf[i];
@@ -40,7 +42,7 @@ extern "C" __global__ void krr_correction(const double* X, const long long* leaf
     for (int f = 0; f < fd; ++f) o[f] = 0.0;
     const double* Ck = C + k * (long long)p * d;
     const double* Ak = alpha + k * (long long)p * fd;
-    for (int j = 0; j < p; ++j) {
+    for (int j = 0; j < rank[k]; ++j) {
         double q = 0.0;
         for (int c = 0; c < d; ++c) {
             const double t = z[c] - Ck[j * d + c];
