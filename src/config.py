@@ -130,8 +130,15 @@ class ARTSettings:
     # reference's presets use 20 (with sample_multiplier 10); scripts/art_comparison.py passes its
     # --max-iters, so a comparison runs both at the same cap.
     soft_iters: int = 200
-    # The soft gate's width (h in the companion) as a fraction of the std of the node's scores.
+    # The soft gate's width (h in the companion) is soft_temperature times a per-node length, held
+    # fixed through the node's soft search. "std": the std of the node's scores along the bins
+    # search's plane, its thickness across the plane, the same unit in every dimension.
+    # "median_nn": the median distance from a point to its nearest neighbour among the node's first
+    # SOFT_NN_POINTS points, the reference ART's rule (c times it; c = 1 in its presets); it grows
+    # with d relative to the std. On a cube domain the scaling to u leaves both rules' gates equal to
+    # the reference's. "median_nn" runs on the CPU only.
     soft_temperature: float = 0.1
+    soft_temperature_scale: Literal["std", "median_nn"] = "std"
     soft_weight_floor: float = 1e-8  # delta in W = delta + (1 - 2 delta) sigma
     # How every ART fit solves its least squares: "lstsq", as the reference ART does (no ridge;
     # Cholesky of the normal equations where their reciprocal condition is >= 1e-10, else QR
@@ -155,6 +162,7 @@ class ARTSettings:
             ("sampling", ("hit_and_run", "convex_combination")),
             ("split_search", ("gap", "bins", "soft")),
             ("leaf_fit", ("lstsq", "tikhonov")),
+            ("soft_temperature_scale", ("std", "median_nn")),
         ):
             if getattr(self, name) not in choices:
                 raise ValueError(f"ARTSettings.{name} must be one of {choices}; got {getattr(self, name)!r}.")

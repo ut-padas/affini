@@ -28,6 +28,7 @@ from src.art.split_search import (
     SplitRows,
     hard_sse,
     interleave,
+    median_neighbour_distance,
     segment_sum,
     soft_gates,
     soft_objective,
@@ -550,7 +551,8 @@ class ARTPlan:
         objective ``J(w, z) = min_B F`` (``J_h`` in the companion) of the children's fits on
         ``search_rows`` (``rows``, or their affine features, see ``_search_rows``), with a fixed ridge (0 for
         ``leaf_fit="lstsq"``), a
-        fixed gate width ``T = soft_temperature * std(w^T u)`` (``h`` in the companion), floored
+        fixed gate width ``T = soft_temperature`` times the node's ``std(w^T u)`` along the start plane,
+        or its median nearest-neighbour distance (``soft_temperature_scale``; ``h`` in the companion), floored
         weights ``W_R = delta + (1 - 2 delta) sigma(s)``, ``W_L = delta + (1 - 2 delta) sigma(-s)``
         (``W_1`` and ``W_-1``) with ``s = (w^T u - z) / T``,
         and frozen-model Armijo steps. A step is accepted only if its decrease exceeds the
@@ -578,7 +580,10 @@ class ARTPlan:
         mean = rows.reduce(s0) / n
         var = rows.reduce((s0 - mean[lab]) ** 2) / n
         resolution = 64 * eps * xp.maximum(xp.abs(mean), 1e-300)
-        T = s_cfg.soft_temperature * xp.sqrt(xp.maximum(var, resolution**2))
+        if s_cfg.soft_temperature_scale == "median_nn":
+            T = s_cfg.soft_temperature * xp.fmax(median_neighbour_distance(rows), resolution)
+        else:
+            T = s_cfg.soft_temperature * xp.sqrt(xp.maximum(var, resolution**2))
         active = ok0.copy()
 
         def gate(w_, z_):

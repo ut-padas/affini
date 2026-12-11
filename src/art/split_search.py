@@ -222,6 +222,51 @@ def _cpu_soft_gates():
     return _CPU_SOFT_GATES
 
 
+SOFT_NN_POINTS = 512  # the reference ART's cap on the points its temperature looks at
+_CPU_MEDIAN_NN = None
+
+
+def median_neighbour_distance(rows: SplitRows) -> Array:
+    """
+    (K,) the median, over each node's first ``SOFT_NN_POINTS`` points, of the distance from a point
+    to its nearest other point (NaN below two points): the length of the reference ART's
+    ``median_nn`` temperature. The first rows stand in for its random subset; a node's points are
+    uniform in it, so both estimate the same median. Distances come from coordinate differences,
+    not from ``|a|^2 + |b|^2 - 2 a.b``, which cancels for a thin node far from the origin. CPU only.
+    """
+    global _CPU_MEDIAN_NN
+    if IS_CUPY_BACKEND:
+        raise NotImplementedError("ARTSettings.soft_temperature_scale='median_nn' has no GPU kernel; use 'std'.")
+    if _CPU_MEDIAN_NN is None:
+        import numba as nb
+
+        @nb.njit(cache=True)
+        def median_nn(U, starts, counts, cap, out):  # pragma: no cover - compiled
+            for k in range(starts.shape[0]):
+                m, s0 = min(counts[k], cap), starts[k]
+                if m < 2:
+                    out[k] = np.nan
+                    continue
+                nn = np.empty(m)
+                for i in range(m):
+                    best = np.inf
+                    for j in range(m):
+                        if j != i:
+                            acc = 0.0
+                            for c in range(U.shape[1]):
+                                diff = U[s0 + i, c] - U[s0 + j, c]
+                                acc += diff * diff
+                            best = min(best, acc)
+                    nn[i] = np.sqrt(best)
+                out[k] = np.median(nn)
+
+        _CPU_MEDIAN_NN = median_nn
+    out = np.empty(len(rows.counts))
+    _CPU_MEDIAN_NN(np.ascontiguousarray(rows.U), rows.starts.astype(np.int64), rows.counts.astype(np.int64),
+                   SOFT_NN_POINTS, out)  # fmt: skip
+    return out
+
+
 _SPLIT_MODULE = None
 
 

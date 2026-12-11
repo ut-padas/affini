@@ -665,3 +665,23 @@ def test_soft_gates_match_the_logistic_formula():
     np.testing.assert_allclose(host(WL), 1e-6 + (1 - 2e-6) * sm, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(host(WR), 1e-6 + (1 - 2e-6) * sp, rtol=1e-12, atol=1e-15)
     np.testing.assert_allclose(host(sp_sm), sp * sm, rtol=1e-12, atol=1e-300)
+
+
+def test_median_neighbour_distance_is_the_median_of_each_nodes_nearest_neighbour_distances():
+    """Per node, over its first SOFT_NN_POINTS rows only, from coordinate differences."""
+    from src.art.split_search import SOFT_NN_POINTS, SplitRows, median_neighbour_distance
+
+    if __import__("src").IS_CUPY_BACKEND:
+        pytest.skip("median_nn runs on the CPU only")
+    rng = np.random.default_rng(5)
+    counts = [3, 40, SOFT_NN_POINTS + 30]
+    U = rng.random((sum(counts), 4))
+    labels = np.repeat(np.arange(3), counts)
+    rows = SplitRows(U, U[:, :1], np.c_[U, np.ones(len(U))], labels, np.asarray(counts))
+    expected = []
+    for start, count in zip(np.r_[0, np.cumsum(counts)[:-1]], counts):
+        P = U[start:start + min(count, SOFT_NN_POINTS)]
+        D = np.linalg.norm(P[:, None] - P[None], axis=2)
+        np.fill_diagonal(D, np.inf)
+        expected.append(np.median(D.min(axis=1)))
+    np.testing.assert_array_equal(median_neighbour_distance(rows), expected)
