@@ -76,7 +76,7 @@ uv run python -m examples.example01_rosenbrock_afinni              # 2-D Rosenbr
 uv run mpiexec -n 8 python -m examples.example03_monitoring_afinni  # multi-rank run with work stealing...
 uv run python -m src.infra.monitor scratch/example03_monitoring_afinni/stealing/stream  # ...watched live
 uv run python -m examples.example04_wave_art                       # ART on its own: train, route, audit, save
-uv run python -m examples.example05_afinni_vs_art --problem all    # AFINNI vs ART on 4 problems
+uv run python -m examples.example05_afinni_vs_art --problem all    # AFINNI vs ART on 5 problems
 ```
 
 ```python
@@ -127,7 +127,7 @@ Run scripts from the repository root, as modules
   split rules, samplers, acceptance tests, trust regions); HPC clusters;
   troubleshooting; development and testing.
 - **[examples/](examples)**: runnable examples; `example04_wave_art.py` introduces ART and
-  `example05_afinni_vs_art.py` compares AFINNI and ART on four problems.
+  `example05_afinni_vs_art.py` compares AFINNI and ART on five problems.
 - **[studies/manuscript/](studies/manuscript/README.md)**: the paper's experiments, reproducible
   on any machine with one command (plan, run, collect into data files and tables).
 - **[docs/AFINNI_ART_DESIGN.md](docs/AFINNI_ART_DESIGN.md)**: the mathematics of both approaches, the

@@ -266,17 +266,32 @@ uv run python -m examples.example04_wave_art --search bins --roots grid   # othe
 uv run python -m examples.example04_wave_art --dim 3 --max-depth 16
 ```
 
-### Example: AFINNI and ART on four benchmark problems
+### Example: AFINNI and ART on five benchmark problems
 
-[`example05_afinni_vs_art.py`](../examples/example05_afinni_vs_art.py) compares the two algorithms on four
+[`example05_afinni_vs_art.py`](../examples/example05_afinni_vs_art.py) compares the two algorithms on five
 problems, each scored on the same uniform test points:
 
 | `--problem` | What it tests | Domain |
 |---|---|---|
 | `spherical_piecewise` | a jump across a circle (the reference ART's TACC preset, `src/problems/spherical_piecewise.py`) | `[-3, 3]^d` |
 | `anisotropic_gaussian` | smooth, rotated and strongly anisotropic | `[-3, 3]^d` |
+| `gaussian_mixture` | two independently rotated Gaussian bumps with power-law precision | `[-1, 1]^d` |
 | `wave` | a cosine along an oblique direction | `[-5, 5]^d` |
 | `rosenbrock` | a narrow curved valley whose minimum is 0 (with `atol`) | `[-2, 3]^d` |
+
+[`gaussian_mixture(X, b=7/3)`](../src/problems/gaussian_mixture.py) takes an
+`(N, d)` array and returns an `(N, 1)` array. Import it with `from src.problems import gaussian_mixture`.
+On the uniform cube the function is
+
+$$
+f(x)=1+\sum_{k=1}^2 \exp\left(-\tfrac12(x-\mu_k)^T P_k(x-\mu_k)\right),
+\quad \mu_{1,2}=\mp\tfrac12\mathbf{1}.
+$$
+
+For each component use $A_k=Q_k\operatorname{diag}(j^{-2})_{j=1}^d Q_k^T$ and
+$P_k=2b A_k/(\operatorname{tr}(A_k)/3+\mu_k^T A_k\mu_k)$.
+This makes the expected negative log height of each bump equal to $b$.
+The two orthogonal frames come from successive Gaussian QR draws with NumPy seed 0.
 
 Each problem's depth limits (and, for `wave`, ART's training tolerance) are set so
 both algorithms reach about the same relative L2 error on one CPU each; leaves, oracle
@@ -291,7 +306,7 @@ uv run python -m examples.example05_afinni_vs_art --list                  # prob
 uv run python -m src.infra.monitor scratch/example05_afinni_vs_art/wave/stream/art   # or .../afinni
 ```
 
-In 2-D, one process on one CPU (AFINNI / ART; about 30 s for all four):
+In 2-D, one process on one CPU (AFINNI / ART; timings for the original four problems):
 
 | Problem | Relative L2 | % above tol | Leaves | Oracle evaluations | Training time |
 |---|---|---|---|---|---|
@@ -300,7 +315,7 @@ In 2-D, one process on one CPU (AFINNI / ART; about 30 s for all four):
 | `wave` (both converge; ART at rtol 0.02) | 0.0043 / 0.0042 | 3.0 / 3.0 | 805 / 77 | 214k / 12k | 0.30 / 0.36 s |
 | `rosenbrock` (AFINNI converges; ART depth 16) | 0.0024 / 0.0028 | 3.0 / 2.9 | 4,235 / 2,069 | 1.1M / 314k | 1.4 / 8.3 s |
 
-ART needs 3.5-18x fewer oracle evaluations (AFINNI's include its 84,500 initial
+On these four runs, ART needs 3.5-18x fewer oracle evaluations (AFINNI's include its 84,500 initial
 points) at a similar or lower error, and fewer leaves on every problem but the spherical
 jump, where it is twice as accurate; most of all it saves on the oblique `wave`. AFINNI
 trains as fast or faster, since ART spends its time optimizing splits rather than

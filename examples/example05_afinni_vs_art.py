@@ -1,5 +1,5 @@
 """
-AFINNI against ART on four benchmark problems, each scored on the same independent uniform
+AFINNI against ART on five benchmark problems, each scored on the same independent uniform
 test points (``example04_wave_art.py`` introduces ART on its own):
 
 =====================  ==========================================================  ==========
@@ -7,6 +7,7 @@ problem                what it tests                                            
 =====================  ==========================================================  ==========
 spherical_piecewise    a jump across a circle (reference ART's TACC preset)        [-3, 3]^d
 anisotropic_gaussian   smooth, rotated and strongly anisotropic                    [-3, 3]^d
+gaussian_mixture       two rotated bumps with power-law precision                 [-1, 1]^d
 wave                   a cosine along an oblique direction                         [-5, 5]^d
 rosenbrock             a narrow curved valley whose minimum is 0 (needs atol)      [-2, 3]^d
 =====================  ==========================================================  ==========
@@ -70,6 +71,7 @@ from src.config import (  # noqa: E402
     default_num_initial_clusters,
 )
 from src.core.evaluation import Evaluator  # noqa: E402
+from src.problems import gaussian_mixture  # noqa: E402
 from src.problems.anisotropic_gaussian import aniso_gaussian  # noqa: E402
 from src.problems.rosenbrock import rosenbrock  # noqa: E402
 from src.problems.spherical_piecewise import spherical_piecewise  # noqa: E402
@@ -103,6 +105,8 @@ PROBLEMS = {
                                    note="L2 0.095 / 0.094, 1.7% / 1.7% (neither converges: the jump)"),
     "anisotropic_gaussian": Problem(aniso_gaussian, (-3.0, 3.0), 50, 12,
                                     note="L2 0.0018 / 0.0018, 0.11% / 0.03% (both converge)"),
+    "gaussian_mixture": Problem(gaussian_mixture, (-1.0, 1.0), 50, 12,
+                                note="L2 0.0024 / 0.0027, 0.14% / 0.32% (both converge)"),
     "wave": Problem(wave, (-5.0, 5.0), 50, 12, art_rtol=0.02,
                     note="L2 0.0043 / 0.0045, 3.0% / 3.3% (both converge; ART trained at rtol 0.02)"),
     "rosenbrock": Problem(partial(rosenbrock, a=100.0), (-2.0, 3.0), 50, 16, atol=1e-2,
