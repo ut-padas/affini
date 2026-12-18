@@ -89,16 +89,19 @@ class SystematicSample:
         return np.concatenate(self.kept) if self.kept else None
 
 
-def merge_samples(samples: list[SystematicSample]) -> SystematicSample:
+def merge_samples(samples: list[SystematicSample], rows: int = TRAINING_SAMPLE_ROWS) -> SystematicSample:
     """
-    One sample of several streams (the ranks'), each sampled at its own power-of-two stride: thinning each
-    to the largest stride keeps every stride-th point of every stream, so the merge stays systematic. With a
-    single stride of 1 it holds every point.
+    One sample of several streams (the ranks'), each sampled at its own power-of-two stride, holding at
+    most ``rows`` rows: thinning each stream to a common stride keeps every stride-th point of every
+    stream, so the merge stays systematic. When the streams together fit, it holds every point.
     """
-    merged = SystematicSample(rows=sum(x.rows for x in samples))
+    merged = SystematicSample(rows=rows)
     merged.stride = max(x.stride for x in samples)
     merged.seen = sum(x.seen for x in samples)
     merged.kept = [x.points()[:: merged.stride // x.stride] for x in samples if x.kept]
+    while sum(len(x) for x in merged.kept) > rows:
+        merged.kept = [x[::2] for x in merged.kept]  # each stream's first kept row has index 0
+        merged.stride *= 2
     return merged
 
 
@@ -174,8 +177,8 @@ def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
         f = functions(case["function"])
         d = case["d"]
         result["stage"] = "training"
-        # each rank holds at most its share of the rows, so the merged sample stays within TRAINING_SAMPLE_ROWS
-        sample = SystematicSample(rows=TRAINING_SAMPLE_ROWS // size)
+        # every rank may hold the whole limit, since one rank can build most of the nodes; the merge thins to it
+        sample = SystematicSample()
         with recording_training_points(sample):
             surrogate, train_s = train(case, f)
         peak_device = device_peak_gib(peak_device)

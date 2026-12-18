@@ -33,10 +33,11 @@ def test_merged_rank_samples_keep_every_stride_th_row_of_every_rank():
     for sample, rows in zip(samples, streams, strict=True):
         if len(rows):
             sample.add(rows)
-    merged = merge_samples(samples)
-    assert merged.stride == max(s.stride for s in samples) and merged.seen == 1300
-    expect = np.concatenate([rows[:: merged.stride, 0] for rows in streams if len(rows)])
-    assert np.array_equal(merged.points()[:, 0], expect)
+    for rows in (10_000, 60):  # every rank's sample fits, or the merge has to thin further
+        merged = merge_samples(samples, rows=rows)
+        assert merged.stride >= max(s.stride for s in samples) and merged.seen == 1300 and len(merged.points()) <= rows
+        expect = np.concatenate([stream[:: merged.stride, 0] for stream in streams if len(stream)])
+        assert np.array_equal(merged.points()[:, 0], expect)
 
 
 def test_a_case_trains_from_no_sample_and_its_training_points_pass_the_tolerance(tmp_path):
