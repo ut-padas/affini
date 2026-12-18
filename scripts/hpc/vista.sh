@@ -66,6 +66,9 @@ open() {
         return
     fi
     mkdir -p "$(dirname "$SOCKET")" && chmod 700 "$(dirname "$SOCKET")"
+    # A socket left by a connection that died (laptop asleep, network changed) refuses connections;
+    # ssh will not replace it and would log in without sharing, so a dead socket is removed first.
+    [[ -S "$SOCKET" ]] && rm -f "$SOCKET"
     echo "Vista: opening the shared connection for $PERSIST (password, then the TACC token)"
     ssh "${OPTS[@]}" -o ControlMaster=yes -o ControlPersist="$PERSIST" -fN "$TARGET"
     is_open && echo "Vista: open; later ssh, scp and this script reuse it without a prompt"
