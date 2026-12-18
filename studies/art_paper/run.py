@@ -1,0 +1,53 @@
+"""
+Plan, run and follow the ART paper's study on one machine.
+
+    python -m studies.art_paper.run plan   --machine studies/art_paper/machines/vista-gg.toml
+    python -m studies.art_paper.run run    --machine ... [--experiments convergence] [--only REGEX] [--shard i/n]
+    python -m studies.art_paper.run status --machine ...
+
+The runner is ``studies/common/runner.py`` (resuming, projected costs and skips, shards, failure
+records); this module gives it the study's cases (spec.py) and runs every case on the CPU with one
+thread, so construction and test times compare across cases. Results go to
+``<results>/cases/<key>.json`` and logs to ``<results>/logs/``. ``machines/parallel.sh`` runs
+several shards at once on one node.
+"""
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from studies.art_paper.spec import Case, cases, cost_order  # noqa: E402
+from studies.common import runner  # noqa: E402
+
+# --smoke: the loosest tolerance at the two smallest dimensions, seed 0, on fewer test points.
+SMOKE_TEST_POINTS = 2000
+
+
+def smoke_cases(all_cases: list[Case]) -> list[Case]:
+    loosest, dims = max(c.tol for c in all_cases), sorted({c.d for c in all_cases})[:2]
+    return [c for c in all_cases if c.tol == loosest and c.d in dims and c.seed == 0]
+
+
+def case_args(case: Case, machine: dict) -> list[str]:
+    return ["--n-test", str(SMOKE_TEST_POINTS)] if machine.get("smoke") else []
+
+
+STUDY = runner.Study(
+    description=__doc__, case_module="studies.art_paper.case", results="studies/art_paper/output", cases=cases,
+    cost_order=cost_order, smoke=smoke_cases, case_args=case_args, cpu_one_thread=lambda case: True,
+)  # fmt: skip
+
+
+def execute(case: Case, machine: dict, results: Path, launch=subprocess.Popen) -> dict:
+    return runner.execute(STUDY, case, machine, results, launch)
+
+
+def main(argv: list[str] | None = None) -> None:
+    runner.main(STUDY, argv)
+
+
+if __name__ == "__main__":
+    main()

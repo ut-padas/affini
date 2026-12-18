@@ -1,0 +1,7 @@
+# Any single machine: every case on the CPU with one thread (run.py). Host memory defaults to 90% of
+# this machine's RAM. A case stops after 3,000 s (case_timeout_h) and is recorded as a timeout.
+device = "cpu"
+distributed_device = "cpu"
+max_ranks = 1
+case_timeout_h = 0.8333333333333334
+results = "studies/art_paper/output"

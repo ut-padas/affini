@@ -20,7 +20,6 @@ Everything here reads files only, so it runs on a login node and again whenever 
 """
 
 import argparse
-import csv
 import json
 import sys
 from pathlib import Path
@@ -28,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
+from studies.common.tables import write_csv  # noqa: E402
 from studies.manuscript import tables  # noqa: E402
 
 CASE_FIELDS = ("key", "method", "function", "d", "mode", "seed", "n0", "k0", "m", "tol", "atol", "ranks", "work_stealing", "rounds")
@@ -84,15 +84,6 @@ def rows(results: Path) -> tuple[list[dict], list[dict], list[dict], list[dict]]
         if prov:
             provs.append(prov)
     return cases, levels, rounds, provs
-
-
-def write_csv(path: Path, data: list[dict]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fields = list(dict.fromkeys(k for row in data for k in row))
-    with path.open("w", newline="") as fh:
-        w = csv.DictWriter(fh, fieldnames=fields)
-        w.writeheader()
-        w.writerows(data)
 
 
 def main(argv: list[str] | None = None) -> None:

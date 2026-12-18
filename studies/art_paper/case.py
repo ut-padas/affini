@@ -1,0 +1,202 @@
+"""
+One case of the ART paper's study through the library's public API: train ART from one box root
+with no initial sample, predict on the fixed test set and at the tree's training points, and write
+one result JSON.
+
+    python -m studies.art_paper.case --case '<Case as JSON>' --out <result.json>
+
+The training columns are the final tree's errors at its training points: every point ART's sampler
+drew (each is drawn once, then inherited by the children of its node), recorded as the plan's
+``augment_clusters`` returns it. The oracle's other queries, one at each node's centre for the
+Hessian-informed split direction, count among the queries but are not training points. The test
+columns are the tree's errors on uniform test points. Both are pointwise
+relative errors |f - f_hat| / |f| (quantiles and maximum) and the relative L2 error
+||f - f_hat|| / ||f||. A case that fails still writes its result, with the failure's class and the
+stage it reached; one that the system kills cannot, and the runner records it instead.
+"""
+
+import argparse
+import contextlib
+import json
+import resource
+import sys
+import time
+import traceback
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+
+from studies.art_paper import spec  # noqa: E402
+from studies.common.results import (  # noqa: E402
+    SCHEMA,
+    art_leaves,
+    device_peak_gib,
+    failure_class,
+    fixed_test_points,
+    jsonable,
+    portable,
+    provenance,
+    write_json,
+)
+
+QUANTILES = (0.5, 0.9, 0.95, 0.99)
+# The training errors are measured on at most this many training points (SystematicSample).
+TRAINING_SAMPLE_ROWS = 2_000_000
+
+
+def functions(name: str):
+    """The study function, shifted so its minimum on the domain is spec.SHIFTED_MINIMUM."""
+    if name == "rosenbrock":
+        from src.problems.rosenbrock import rosenbrock
+
+        shift = spec.SHIFTED_MINIMUM - spec.FUNCTIONS[name].minimum
+        return lambda X: rosenbrock(X, a=100.0) + shift
+    raise ValueError(f"unknown function {name!r}")
+
+
+class SystematicSample:
+    """
+    The rows, over a whole run of ``add`` calls, whose run-wide index is a multiple of ``stride``;
+    the stride doubles (keeping every second kept row) whenever more than ``rows`` are held, so the
+    sample stays systematic over the run and its size bounded.
+    """
+
+    def __init__(self, rows: int = TRAINING_SAMPLE_ROWS):
+        self.rows, self.stride, self.seen = rows, 1, 0
+        self.kept: list[np.ndarray] = []
+
+    def add(self, X) -> None:
+        from src import to_host
+
+        n = int(X.shape[0])
+        take = np.arange((-self.seen) % self.stride, n, self.stride)
+        self.seen += n
+        if len(take):
+            self.kept.append(np.asarray(to_host(X))[take])
+        while sum(len(x) for x in self.kept) > self.rows:
+            # the first kept row has index 0, so every second one is a multiple of the doubled stride
+            self.kept = [np.concatenate(self.kept)[::2]]
+            self.stride *= 2
+
+    def points(self) -> np.ndarray:
+        return np.concatenate(self.kept)
+
+
+@contextlib.contextmanager
+def recording_training_points(sample: SystematicSample):
+    """Feed every point ART's sampler draws during the block to ``sample``."""
+    import src.art.plan as art_plan
+
+    draw = art_plan.augment_clusters
+
+    def recorded(*args, **kwargs):
+        aug = draw(*args, **kwargs)
+        if aug.X_new is not None:
+            sample.add(aug.X_new)
+        return aug
+
+    art_plan.augment_clusters = recorded  # the name ARTPlan.process_batch calls
+    try:
+        yield
+    finally:
+        art_plan.augment_clusters = draw
+
+
+def relative_errors(pred, true) -> dict:
+    """Pointwise relative errors (quantiles, maximum) and the relative L2 error of one prediction."""
+    from src import to_host
+
+    p, t = np.asarray(to_host(pred), dtype=float).ravel(), np.asarray(to_host(true), dtype=float).ravel()
+    rel = np.abs(p - t) / np.abs(t)
+    out = {f"q{round(100 * q)}": float(np.quantile(rel, q)) for q in QUANTILES}
+    out |= {"max": float(np.max(rel)), "rel_l2": float(np.linalg.norm(p - t) / np.linalg.norm(t)), "n": int(t.size)}
+    return out
+
+
+def train(case: dict, f):
+    """A trained ART AdaptiveSurrogate and its training time."""
+    from src.config import ARTSettings, TrainingConfig
+    from src.core.evaluation import Evaluator
+    from src.surrogate import AdaptiveSurrogate
+
+    d, (lo, hi) = case["d"], spec.FUNCTIONS[case["function"]].domain
+    config = TrainingConfig(algorithm="art", rtol=case["tol"], error_metric=spec.ERROR_METRIC,
+                            local_model=spec.METHODS[case["method"]], domain=((lo,) * d, (hi,) * d),
+                            max_levels=spec.MAX_LEVELS, seed=case["seed"], art=ARTSettings(**spec.ART))  # fmt: skip
+    surrogate = AdaptiveSurrogate()
+    t = time.perf_counter()
+    surrogate.train(np.empty((0, d)), config, Evaluator(f_fn=f))
+    return surrogate, time.perf_counter() - t
+
+
+def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
+    """Run ``case`` (Case.as_dict()) and write its result to ``out``; returns the result."""
+    from src import to_device
+
+    t0 = time.perf_counter()
+    result = {"schema": SCHEMA, "case": case, "status": "running", "stage": "setup", "failure": None}
+    peak_device = 0.0
+    try:
+        result["provenance"] = provenance()
+        result["settings"] = {"art": spec.ART, "error_metric": spec.ERROR_METRIC, "local_model": spec.METHODS[case["method"]],
+                              "max_levels": spec.MAX_LEVELS, "shifted_minimum": spec.SHIFTED_MINIMUM,
+                              "domain": spec.FUNCTIONS[case["function"]].domain}  # fmt: skip
+        f = functions(case["function"])
+        d = case["d"]
+        result["stage"] = "training"
+        sample = SystematicSample()
+        with recording_training_points(sample):
+            surrogate, train_s = train(case, f)
+        peak_device = device_peak_gib(peak_device)
+        ps = surrogate.profiling_stats
+
+        result["stage"] = "prediction"
+        X_test = to_device(fixed_test_points(spec.TEST_SEED, case["function"], d, spec.FUNCTIONS[case["function"]].domain,
+                                             n_test or spec.TEST_POINTS_PER_D * d))  # fmt: skip
+        Y_test = f(X_test)
+        t = time.perf_counter()
+        pred, _ = surrogate.predict(query_points=X_test)
+        predict_s = time.perf_counter() - t
+        X_train = to_device(sample.points())
+        pred_train, _ = surrogate.predict(query_points=X_train)
+        peak_device = device_peak_gib(peak_device)
+
+        result |= {
+            "queries": ps.get("total_f_evals"), "training_points": sample.seen, "leaves": int(surrogate.N_src),
+            "num_levels": ps.get("num_levels"), "converged": bool(surrogate.converged),
+            "train_s": train_s, "oracle_s": ps.get("time_oracle"), "predict_s": predict_s,
+            "us_per_query": 1e6 * predict_s / int(X_test.shape[0]),
+            "train": relative_errors(pred_train, f(X_train)) | {"sampled_every": sample.stride},
+            "test": relative_errors(pred, Y_test),
+            "art": art_leaves(surrogate, X_test), "counters": ps.get("art"),
+            "level_stats": json.loads(json.dumps(ps.get("level_stats", []), default=float)),
+            "effective_config": json.loads(json.dumps(ps.get("effective_config", {}), default=str)),
+        }  # fmt: skip
+        result["status"], result["stage"] = "done", "done"
+    except Exception as err:  # every failure ends this case alone, with its class written down
+        result["status"] = "failed"
+        result["failure"] = {"class": failure_class(err), "type": type(err).__name__,
+                             "message": portable(str(err))[:2000], "traceback": portable(traceback.format_exc())[-4000:]}  # fmt: skip
+        with contextlib.suppress(Exception):
+            peak_device = device_peak_gib(peak_device)
+    result["wall_s"] = time.perf_counter() - t0
+    result["memory"] = {"host_peak_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, "device_peak_gib": peak_device}
+    write_json(out, result, default=jsonable)
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--case", required=True, help="the Case as JSON (Case.as_dict())")
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--n-test", type=int, default=None, help="test points (default: spec.TEST_POINTS_PER_D * d)")
+    a = parser.parse_args()
+    result = run_case(json.loads(a.case), a.out, a.n_test)
+    sys.exit(0 if result["status"] == "done" else 3)
+
+
+if __name__ == "__main__":
+    main()

@@ -101,9 +101,12 @@ shows how a run moves through the engine and the plans, and the contracts betwee
 Documentation other than README.md and AGENTS.md lives in `docs/`; `docs/report/` holds the
 technical companion (see "The technical companion" below).
 
-`studies/manuscript/` runs the paper's experiments from one specification (`spec.py`, the
-companion's Appendix A as code); its README is the runbook for reproducing the paper. Change a
-setting there, never in a driver script. `studies/sanity/` compares this code with the earlier
+`studies/manuscript/` runs the AFINNI paper's experiments from one specification (`spec.py`, the
+companion's Appendix A as code), and `studies/art_paper/` the ART paper's; each README is the
+runbook for reproducing its paper. Change a setting in the study's `spec.py`, never in a driver
+script. Both run on `studies/common/` (the runner, result files, provenance and declared tables): a
+new paper's study is a sibling package with its own `spec.py`, `case.py` and `tables.py` on it, and a
+change to `studies/common/` keeps the AFINNI study's `run plan` and `collect` output unchanged. `studies/sanity/` compares this code with the earlier
 draft's numbers and with the reference ART, and is deleted once that comparison is verified: do
 not build on it.
 

@@ -21,11 +21,12 @@ prediction is the same under both. train_s is the training's wall time and infer
 time per test point in microseconds.
 """
 
-import csv
 import json
-import statistics
 from collections import defaultdict
 from pathlib import Path
+
+from studies.common.tables import aggregate, matches, number, write_csv  # noqa: F401  (matches and number are this module's API too)
+from studies.common.tables import build_table as build_declared
 
 AFINNI = {"method": "afinni"}
 # AFINNI's predictions completed by the exact search, beside the candidate search's columns
@@ -69,57 +70,10 @@ TABLES = {
 PROGRESSION = {"function": "rosenbrock", "d": 10, "tol": 0.05, "mode": "hessian", "seed": 0, **AFINNI}
 
 
-def number(v):
-    """A cases.csv value as a number, or None (empty, text, NaN)."""
-    try:
-        x = float(v)
-    except (TypeError, ValueError):
-        return None
-    return x if x == x else None
-
-
-def matches(row: dict, where: dict) -> bool:
-    for k, want in where.items():
-        if k == "experiment":
-            if want not in str(row.get("experiments", "")).split():
-                return False
-        elif isinstance(want, bool):
-            if str(row.get(k)).lower() not in (str(want).lower(), "1" if want else "0"):
-                return False
-        elif isinstance(want, (int, float)):
-            if number(row.get(k)) != float(want):
-                return False
-        elif str(row.get(k)) != str(want):
-            return False
-    return True
-
-
-def aggregate(values: list[float]) -> dict:
-    if not values:
-        return {"median": None, "min": None, "max": None, "n": 0}
-    return {"median": statistics.median(values), "min": min(values), "max": max(values), "n": len(values)}
-
-
 def build_table(cases: list[dict], spec: dict) -> list[dict]:
-    """One row per group of ``spec['by']``: every column's median, min, max and seed count over finished cases."""
-    done = [r for r in cases if r.get("status") == "done"]
-    groups: dict[tuple, dict[str, list]] = defaultdict(lambda: defaultdict(list))
-    for header, source, extra in spec["columns"]:
-        where = {**spec["where"], **extra}
-        for r in done:
-            if matches(r, where):
-                key = tuple(r.get(k) for k in spec["by"])
-                v = number(r.get(source))
-                if v is not None:
-                    groups[key][header].append(v)
-    out = []
-    for key in sorted(groups, key=lambda k: tuple(number(x) if number(x) is not None else str(x) for x in k)):
-        row = dict(zip(spec["by"], key, strict=True))
-        for header, _source, _extra in spec["columns"]:
-            agg = aggregate(groups[key].get(header, []))
-            row[header], row[f"{header}.min"], row[f"{header}.max"], row[f"{header}.seeds"] = agg.values()
-        out.append(row)
-    if "static_s" in [h for h, *_ in spec["columns"]]:  # a derived column: the speedup of work stealing
+    """One row per group of ``spec['by']`` (studies.common.tables), with the distributed table's speedup of work stealing derived."""
+    out = build_declared(cases, spec)
+    if "static_s" in [h for h, *_ in spec["columns"]]:
         for row in out:
             row["speedup"] = row["static_s"] / row["dynamic_s"] if row["static_s"] and row["dynamic_s"] else None
     return out
@@ -144,10 +98,6 @@ def build(cases: list[dict], levels: list[dict], rounds: list[dict], folder: Pat
     built["iterative"] = [{"function": f, "round": i, **{q: aggregate(v)["median"] for q, v in qs.items()},
                            "seeds": max(len(v) for v in qs.values())} for (f, i), qs in sorted(by_round.items())]  # fmt: skip
     for name, data in built.items():
-        with (folder / f"{name}.csv").open("w", newline="") as fh:
-            fields = list(dict.fromkeys(k for row in data for k in row)) or ["empty"]
-            w = csv.DictWriter(fh, fieldnames=fields)
-            w.writeheader()
-            w.writerows(data)
+        write_csv(folder / f"{name}.csv", data, empty=["empty"])
     (folder / "tables.json").write_text(json.dumps(built, indent=1) + "\n")
     return list(built)

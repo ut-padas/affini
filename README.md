@@ -128,8 +128,10 @@ Run scripts from the repository root, as modules
   troubleshooting; development and testing.
 - **[examples/](examples)**: runnable examples; `example04_wave_art.py` introduces ART and
   `example05_afinni_vs_art.py` compares AFINNI and ART on five problems.
-- **[studies/manuscript/](studies/manuscript/README.md)**: the paper's experiments, reproducible
+- **[studies/manuscript/](studies/manuscript/README.md)**: the AFINNI paper's experiments, reproducible
   on any machine with one command (plan, run, collect into data files and tables).
+- **[studies/art_paper/](studies/art_paper/README.md)**: the ART paper's experiments, on the same
+  runner (`studies/common/`).
 - **[docs/AFINNI_ART_DESIGN.md](docs/AFINNI_ART_DESIGN.md)**: the mathematics of both approaches, the
   refinement engine, and the design and implementation log.
 - **[AGENTS.md](AGENTS.md)**: code conventions and verification steps for contributors

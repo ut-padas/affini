@@ -52,6 +52,8 @@ from everything finished.
 
 ## How it runs
 
+The runner is shared with the ART paper's study (`studies/common/runner.py`); this study supplies its cases, its smoke size and the options a case is launched with (`run.py`).
+
 - **Cases.** A case is one training run and its predictions, named by its settings
   (`rosenbrock_d5_tol0.01_hessian_s3`, or `rosenbrock_d5_tol0.01_art_quadratic_s3` for ART; `--only art_`
   selects the ART cases). Experiments are tags on cases, so a run that serves two
