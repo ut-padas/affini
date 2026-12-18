@@ -19,7 +19,7 @@ in the dimension table (one block per tolerance, one row per d).
 | Start | one box root and no initial sample: the root queries its own n = ceil(10 p) points |
 | Depth | `max_levels=50` |
 | Test set | 10^4 d uniform points per (function, d), from `TEST_SEED`, the same for every tolerance and seed |
-| Machine | 16 MPI ranks per case (`spec.RANKS`), one CPU thread each, on the CPU; a case stops after 3,000 s and is recorded as a timeout |
+| Machine | 16 MPI ranks per case at d = 2, 3, 5 and 32 at d = 10 (`spec.RANKS`), one CPU thread each, on the CPU; a case stops after 3,000 s and is recorded as a timeout |
 
 ## Reproduce
 
@@ -29,7 +29,7 @@ From the repository root:
 M=studies/art_paper/machines/vista-gg.toml          # or workstation.toml
 python -m studies.art_paper.run run --smoke --machine $M   # seconds: two small cases, into output-smoke
 python -m studies.art_paper.run plan --machine $M          # every case and its state
-bash studies/art_paper/machines/parallel.sh 8 $M           # 8 cases at a time (8 x 16 ranks); then collect
+bash studies/art_paper/machines/parallel.sh 8 $M           # 8 cases at a time (8 x 16 ranks; fewer for the 32-rank 10-D cases); then collect
 python -m studies.art_paper.run status --machine $M        # what is done, failed, skipped, left
 python -m studies.art_paper.collect                        # data files and tables
 ```

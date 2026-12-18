@@ -7,7 +7,7 @@ Plan, run and follow the ART paper's study on one machine.
 
 The runner is ``studies/common/runner.py`` (resuming, projected costs and skips, shards, failure
 records); this module gives it the study's cases (spec.py) and runs every case on the CPU, on
-spec.RANKS MPI ranks with one thread each, so construction and test times compare across cases. Results go to
+spec.RANKS[d] MPI ranks with one thread each, so construction and test times compare across cases. Results go to
 ``<results>/cases/<key>.json`` and logs to ``<results>/logs/``. ``machines/parallel.sh`` runs
 several shards at once on one node.
 """

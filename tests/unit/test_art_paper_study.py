@@ -61,5 +61,6 @@ def test_the_runner_launches_every_case_on_its_ranks_with_one_cpu_thread_each(tm
                "case_timeout_h": 1.0, "host_memory_gib": 10.0}  # fmt: skip
     cmd, env = run.runner.command(run.STUDY, case, machine, tmp_path / "x.json")
     assert env["SURROGATE_DEVICE"] == "cpu" and env["OMP_NUM_THREADS"] == "1" and "studies.art_paper.case" in cmd
-    assert cmd[:3] == ["mpiexec", "-n", str(spec.RANKS)] and env["SURROGATE_MPI"] == "on"
-    assert case.key.endswith(f"_r{spec.RANKS}")
+    assert cmd[:3] == ["mpiexec", "-n", str(spec.RANKS[case.d])] and env["SURROGATE_MPI"] == "on"
+    assert case.key.endswith(f"_r{spec.RANKS[case.d]}")
+    assert {c.ranks for c in spec.cases() if c.d == 10} == {spec.RANKS[10]}
