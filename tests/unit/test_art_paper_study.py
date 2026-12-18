@@ -1,12 +1,18 @@
 """The ART paper's study: its specification, one case end to end, the tables, and the training-point sample."""
 
+import copy
 import csv
 import json
 
 import numpy as np
 
 from studies.art_paper import collect, run, spec
-from studies.art_paper.case import SystematicSample, merge_samples, run_case
+from studies.art_paper.case import (
+    SystematicSample,
+    merge_samples,
+    run_case,
+    thin_for_merge,
+)
 
 
 def test_the_specification_has_every_case_once_with_its_experiments():
@@ -38,6 +44,22 @@ def test_merged_rank_samples_keep_every_stride_th_row_of_every_rank():
         assert merged.stride >= max(s.stride for s in samples) and merged.seen == 1300 and len(merged.points()) <= rows
         expect = np.concatenate([stream[:: merged.stride, 0] for stream in streams if len(stream)])
         assert np.array_equal(merged.points()[:, 0], expect)
+
+
+def test_samples_thinned_on_their_ranks_merge_to_the_same_rows_and_send_at_most_rows():
+    streams = [np.arange(1000.0)[:, None], np.arange(5000.0, 5300.0)[:, None], np.empty((0, 1))]
+    for rows in (10_000, 60):
+        samples = [SystematicSample(rows=rows) for _ in streams]
+        for sample, stream in zip(samples, streams, strict=True):
+            if len(stream):
+                sample.add(stream)
+        expect = merge_samples(copy.deepcopy(samples), rows=rows)
+        sizes = [(s.stride, sum(len(x) for x in s.kept)) for s in samples]
+        for sample in samples:
+            thin_for_merge(sample, sizes)
+        assert sum(len(x) for s in samples for x in s.kept) <= rows
+        merged = merge_samples(samples, rows=rows)
+        assert merged.stride == expect.stride and np.array_equal(merged.points(), expect.points())
 
 
 def test_a_case_trains_from_no_sample_and_its_training_points_pass_the_tolerance(tmp_path):

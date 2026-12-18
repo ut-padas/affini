@@ -105,11 +105,30 @@ def merge_samples(samples: list[SystematicSample], rows: int = TRAINING_SAMPLE_R
     return merged
 
 
+def thin_for_merge(sample: SystematicSample, sizes: list[tuple[int, int]]) -> None:
+    """
+    Thin ``sample`` in place to the stride ``merge_samples`` picks for samples of these (stride, kept
+    rows) sizes, so merging the thinned samples keeps the same rows as merging the originals.
+    """
+    stride = max(s for s, _ in sizes)
+    while sum(-(-n // (stride // s)) for s, n in sizes) > sample.rows:  # len(x[::k]) = ceil(n / k)
+        stride *= 2
+    if sample.kept:
+        sample.kept = [sample.points()[:: stride // sample.stride]]
+    sample.stride = stride
+
+
 def gather_samples(sample: SystematicSample) -> SystematicSample | None:
-    """Every rank's sample merged on rank 0; None on the other ranks."""
+    """
+    Every rank's sample merged on rank 0; None on the other ranks. Each rank thins its sample first, so
+    at most ``rows`` rows travel in all: sending every rank's full sample (up to ``rows`` each)
+    overflows MPI's 32-bit message counts on large runs.
+    """
     from src.infra.backend import MPI
 
-    samples = MPI.COMM_WORLD.gather(sample, root=0)
+    comm = MPI.COMM_WORLD
+    thin_for_merge(sample, comm.allgather((sample.stride, sum(len(x) for x in sample.kept))))
+    samples = comm.gather(sample, root=0)
     return merge_samples(samples) if samples is not None else None
 
 
