@@ -18,7 +18,7 @@ from studies.art_paper.case import (
 def test_the_specification_has_every_case_once_with_its_experiments():
     cases = spec.cases()
     keys = [c.key for c in cases]
-    assert len(keys) == len(set(keys)) == len(spec.FUNCTIONS) * 4 * 3 * 2
+    assert len(keys) == len(set(keys)) == sum(len(f.dims) * len(f.tolerances) * len(spec.SEEDS) for f in spec.FUNCTIONS.values())
     assert {c.d for c in cases if "convergence" in c.experiments} == {spec.CONVERGENCE_D}
     assert all("dimension" in c.experiments for c in cases)
     order = sorted(cases, key=spec.cost_order)

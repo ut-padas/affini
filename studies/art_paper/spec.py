@@ -4,7 +4,7 @@ follow. A setting is changed here and nowhere else.
 
 Experiment 2 (convergence): ART with quadratic leaves and no kernel, on Rosenbrock shifted so its
 minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1, and on src.problems' rotated
-Gaussian mixture on [-1, 1]^d at tolerances 0.1, 0.05, 0.02. The 5-D cases at each function's three
+Gaussian mixture on [-1, 1]^d at tolerances 0.5, 0.2, 0.1, 0.05. The 5-D cases at each function's
 tolerances are the convergence table; every case is in the dimension table, one column per tolerance.
 Training stops a node when every point passes |f - f_hat| / |f| < tol (pointwise, rtol only: f >= 1,
 so no floor is needed), and the tree starts from one box root with no initial sample, which queries
@@ -30,8 +30,8 @@ class Function:
 FUNCTIONS = {
     "rosenbrock": Function("Rosenbrock", (-2.0, 3.0), 0.0, (2, 3, 5, 10), (0.5, 0.2, 0.1)),
     # src.problems.gaussian_mixture: 1 plus two positive bumps, so 1 bounds it below and it needs no shift. It
-    # stays within [1, 3], so a relative tolerance of 0.5 is met by one quadratic leaf: its tolerances are tighter.
-    "gaussian_mixture": Function("Gaussian mixture", (-1.0, 1.0), 1.0, (2, 3, 5, 10), (0.1, 0.05, 0.02)),
+    # stays within [1, 3] and its trees are small, so its tolerances go one step further.
+    "gaussian_mixture": Function("Gaussian mixture", (-1.0, 1.0), 1.0, (2, 3, 5, 10), (0.5, 0.2, 0.1, 0.05)),
 }
 # Each function is shifted so its minimum is 1: a relative test |e| / |f| < tol then never divides by
 # a value near zero, and needs no absolute floor.

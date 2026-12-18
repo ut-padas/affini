@@ -9,7 +9,7 @@ result files and the table machinery are shared with the AFINNI paper's study (`
 **Experiment 2 (convergence):** ART with quadratic leaves and no kernel on Rosenbrock (b = 100) on
 [-2, 3]^d, shifted so its minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1, two
 seeds each (24 cases); and the same on the rotated Gaussian mixture of `src.problems` on [-1, 1]^d at
-relative tolerances 0.1, 0.05, 0.02 (it stays within [1, 3], so 0.5 is one leaf). The 5-D cases are the
+relative tolerances 0.5, 0.2, 0.1, 0.05 (its trees are small, so it goes one tolerance further). The 5-D cases are the
 convergence tables (one row per tolerance); every case is in the dimension tables (one block per
 tolerance, one row per d).
 
