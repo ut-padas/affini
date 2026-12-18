@@ -7,7 +7,7 @@ Plan, run and follow the ART paper's study on one machine.
 
 The runner is ``studies/common/runner.py`` (resuming, projected costs and skips, shards, failure
 records); this module gives it the study's cases (spec.py) and runs every case on the CPU, on
-spec.RANKS[d] MPI ranks with one thread each, so construction and test times compare across cases. Results go to
+spec.RANKS[function][d] MPI ranks with one thread each, so construction and test times compare across cases. Results go to
 ``<results>/cases/<key>.json`` and logs to ``<results>/logs/``. ``machines/parallel.sh`` runs
 several shards at once on one node.
 """
@@ -23,14 +23,16 @@ sys.path.insert(0, str(ROOT))
 from studies.art_paper.spec import Case, cases, cost_order  # noqa: E402
 from studies.common import runner  # noqa: E402
 
-# --smoke: the loosest tolerance at the two smallest dimensions, seed 0, on two ranks and fewer test points.
+# --smoke: each function's loosest tolerance at the two smallest dimensions, seed 0, on two ranks and fewer test points.
 SMOKE_TEST_POINTS = 2000
 SMOKE_RANKS = 2
 
 
 def smoke_cases(all_cases: list[Case]) -> list[Case]:
-    loosest, dims = max(c.tol for c in all_cases), sorted({c.d for c in all_cases})[:2]
-    return [dataclasses.replace(c, ranks=SMOKE_RANKS) for c in all_cases if c.tol == loosest and c.d in dims and c.seed == 0]
+    loosest = {f: max(c.tol for c in all_cases if c.function == f) for f in {c.function for c in all_cases}}
+    dims = sorted({c.d for c in all_cases})[:2]
+    return [dataclasses.replace(c, ranks=SMOKE_RANKS) for c in all_cases
+            if c.tol == loosest[c.function] and c.d in dims and c.seed == 0]  # fmt: skip
 
 
 def case_args(case: Case, machine: dict) -> list[str]:

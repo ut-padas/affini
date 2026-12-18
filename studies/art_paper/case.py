@@ -58,6 +58,10 @@ def functions(name: str):
 
         shift = spec.SHIFTED_MINIMUM - spec.FUNCTIONS[name].minimum
         return lambda X: rosenbrock(X, a=100.0) + shift
+    if name == "gaussian_mixture":
+        from src.problems import gaussian_mixture
+
+        return gaussian_mixture
     raise ValueError(f"unknown function {name!r}")
 
 

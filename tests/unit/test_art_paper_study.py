@@ -18,11 +18,11 @@ from studies.art_paper.case import (
 def test_the_specification_has_every_case_once_with_its_experiments():
     cases = spec.cases()
     keys = [c.key for c in cases]
-    assert len(keys) == len(set(keys)) == 4 * 3 * 2
+    assert len(keys) == len(set(keys)) == len(spec.FUNCTIONS) * 4 * 3 * 2
     assert {c.d for c in cases if "convergence" in c.experiments} == {spec.CONVERGENCE_D}
     assert all("dimension" in c.experiments for c in cases)
     order = sorted(cases, key=spec.cost_order)
-    assert all(c.seed == 0 for c in order[:12]) and order[0].d == 2 and order[0].tol == max(spec.TOLERANCES)
+    assert all(c.seed == 0 for c in order[:12]) and order[0].d == 2 and order[0].tol == max(spec.FUNCTIONS[order[0].function].tolerances)
 
 
 def test_the_training_sample_keeps_every_stride_th_row_over_uneven_batches():
@@ -83,6 +83,7 @@ def test_the_runner_launches_every_case_on_its_ranks_with_one_cpu_thread_each(tm
                "case_timeout_h": 1.0, "host_memory_gib": 10.0}  # fmt: skip
     cmd, env = run.runner.command(run.STUDY, case, machine, tmp_path / "x.json")
     assert env["SURROGATE_DEVICE"] == "cpu" and env["OMP_NUM_THREADS"] == "1" and "studies.art_paper.case" in cmd
-    assert cmd[:3] == ["mpiexec", "-n", str(spec.RANKS[case.d])] and env["SURROGATE_MPI"] == "on"
-    assert case.key.endswith(f"_r{spec.RANKS[case.d]}")
-    assert {c.ranks for c in spec.cases() if c.d == 10} == {spec.RANKS[10]}
+    assert cmd[:3] == ["mpiexec", "-n", str(spec.RANKS[case.function][case.d])] and env["SURROGATE_MPI"] == "on"
+    assert case.key.endswith(f"_r{spec.RANKS[case.function][case.d]}")
+    assert all(c.ranks == spec.RANKS[c.function][c.d] for c in spec.cases())
+    assert {c.ranks for c in spec.cases() if c.function == "gaussian_mixture"} == {16}

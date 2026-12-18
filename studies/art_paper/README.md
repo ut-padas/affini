@@ -8,8 +8,10 @@ result files and the table machinery are shared with the AFINNI paper's study (`
 
 **Experiment 2 (convergence):** ART with quadratic leaves and no kernel on Rosenbrock (b = 100) on
 [-2, 3]^d, shifted so its minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1, two
-seeds each (24 cases). The 5-D cases are the convergence table (one row per tolerance); every case is
-in the dimension table (one block per tolerance, one row per d).
+seeds each (24 cases); and the same on the rotated Gaussian mixture of `src.problems` on [-1, 1]^d at
+relative tolerances 0.1, 0.05, 0.02 (it stays within [1, 3], so 0.5 is one leaf). The 5-D cases are the
+convergence tables (one row per tolerance); every case is in the dimension tables (one block per
+tolerance, one row per d).
 
 | Setting | Value |
 |---|---|
@@ -19,7 +21,7 @@ in the dimension table (one block per tolerance, one row per d).
 | Start | one box root and no initial sample: the root queries its own n = ceil(10 p) points |
 | Depth | `max_levels=50` |
 | Test set | 10^4 d uniform points per (function, d), from `TEST_SEED`, the same for every tolerance and seed |
-| Machine | 16 MPI ranks per case at d = 2, 3, 5 and 32 at d = 10 (`spec.RANKS`), one CPU thread each, on the CPU; a case stops after 3,000 s and is recorded as a timeout |
+| Machine | 16 MPI ranks per case, 32 for Rosenbrock at d = 10 (`spec.RANKS`), one CPU thread each, on the CPU; a case stops after 3,000 s and is recorded as a timeout |
 
 ## Reproduce
 
