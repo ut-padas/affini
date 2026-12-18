@@ -135,10 +135,10 @@ def plane_scores(U: Array, normals: Array) -> Array:
     return xp.sum(U * normals, axis=1)
 
 
-def gap_cuts(sorted_scores: Array, labels: Array, counts: Array, min_side: int) -> tuple[Array, Array, Array]:
+def gap_cuts(sorted_scores: Array, labels: Array, counts: Array, min_side: int | Array) -> tuple[Array, Array, Array]:
     """
     Per node, the cut position nearest the median such that both sides keep
-    ``min_side`` points and the cut falls between two *distinct* scores, so the
+    ``min_side`` points (scalar or per row) and the cut falls between two *distinct* scores, so the
     predicate ``score >= z`` with the offset ``z`` the first right-side score reproduces the
     cut exactly. ``sorted_scores`` and ``labels`` are in split order (ascending within each
     node). Returns ``(valid, position, z)``, each (K,).

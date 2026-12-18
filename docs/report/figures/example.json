@@ -261,71 +261,65 @@
       },
       {
         "nodes": 8,
-        "accepted": 4,
+        "accepted": 5,
         "new_points": 240
       },
       {
-        "nodes": 8,
-        "accepted": 4,
-        "new_points": 240
+        "nodes": 6,
+        "accepted": 1,
+        "new_points": 180
       },
       {
-        "nodes": 8,
-        "accepted": 7,
-        "new_points": 240
-      },
-      {
-        "nodes": 2,
-        "accepted": 2,
-        "new_points": 60
+        "nodes": 10,
+        "accepted": 10,
+        "new_points": 300
       }
     ],
-    "depth": 6,
+    "depth": 5,
     "sampling": {
-      "code": "11111",
+      "code": "11110",
       "depth": 4,
       "rows": 4,
-      "inherited": 26,
-      "new": 34,
+      "inherited": 29,
+      "new": 31,
       "walk_steps": 4,
       "walk_min_turn": 72
     },
     "split": {
-      "code": "111",
-      "depth": 2,
+      "code": "11001",
+      "depth": 4,
       "points": 60,
       "directions": 6,
-      "sse_parent": 2.21,
-      "sse_bins": 0.508,
-      "sse_final": 0.32,
-      "gain_percent": 37,
-      "improved": 7,
-      "searched": 16,
-      "left": 8,
-      "right": 52,
+      "sse_parent": 0.55,
+      "sse_bins": 0.135,
+      "sse_final": 0.092,
+      "gain_percent": 32,
+      "improved": 11,
+      "searched": 15,
+      "left": 40,
+      "right": 20,
       "n_bins": 16,
       "soft_iters": 200,
       "affine_search_from": 100,
       "temperature": 0.1,
-      "art_worst": 1.2,
-      "afinni_worst": 5.3,
-      "art_mse": 0.32,
-      "afinni_mse": 1.416,
+      "art_worst": 0.86,
+      "afinni_worst": 1.48,
+      "art_mse": 0.092,
+      "afinni_mse": 0.371,
       "bins": {
         "n_bins": 16,
         "per_bin": 3.8,
-        "chosen_cut": 4,
-        "chosen_error": 0.508
+        "chosen_cut": 13,
+        "chosen_error": 0.135
       }
     },
     "route": {
-      "depth": 6,
-      "code": "1100100",
+      "depth": 5,
+      "code": "110000",
       "sides": [
         1,
         0,
         0,
-        1,
         0,
         0
       ]
@@ -336,18 +330,17 @@
         "11",
         "110",
         "1100",
-        "11001",
-        "110010",
-        "1100100"
+        "11000",
+        "110000"
       ],
-      "depth": 6,
-      "leaf": "1100100",
-      "value": 100,
-      "parent": "110010",
-      "sibling": "1100101",
+      "depth": 5,
+      "leaf": "110000",
+      "value": 48,
+      "parent": "11000",
+      "sibling": "110001",
       "children": [
-        "11001000",
-        "11001001"
+        "1100000",
+        "1100001"
       ],
       "max_depth": 62,
       "morton_levels_d40": 1
@@ -368,14 +361,14 @@
         "11",
         "111",
         "1111",
-        "11111"
+        "11110"
       ],
       "colours": [
         "#c0392b",
         "#6d3b0f",
         "#7cb342",
         "#e1a800",
-        "#1f5fa8"
+        "#2e7d32"
       ],
       "plane_colours": [
         "#c0392b",
@@ -388,7 +381,7 @@
         2,
         4,
         8,
-        8
+        6
       ],
       "rows": [
         [
@@ -397,19 +390,19 @@
           0.68
         ],
         [
-          0.93,
-          0.37,
-          0.51
+          0.92,
+          0.39,
+          0.41
+        ],
+        [
+          0.99,
+          0.17,
+          0.2
         ],
         [
           -0.97,
-          -0.26,
-          -0.23
-        ],
-        [
-          0.79,
-          -0.61,
-          -0.08
+          -0.25,
+          -0.16
         ]
       ]
     },
@@ -433,21 +426,16 @@
         [
           8,
           3,
-          4
+          3
         ],
         [
-          8,
-          4,
-          4
-        ],
-        [
-          8,
-          5,
-          1
-        ],
-        [
-          2,
           6,
+          4,
+          5
+        ],
+        [
+          10,
+          5,
           0
         ]
       ]
@@ -476,53 +464,43 @@
         ],
         [
           "110",
-          "111",
-          "111",
+          "110",
+          "110",
           "101",
           "110",
           "110",
           "110",
-          "111"
+          "110"
         ],
         [
           "1101",
-          "1111",
-          "1111",
+          "1100",
+          "1100",
           "1011",
           "1100",
           "1100",
           "1100",
-          "1111"
+          "1100"
         ],
         [
-          "11010",
-          "11111",
-          "11110",
+          "11011",
+          "11001",
+          "11001",
           "1011",
           "11000",
+          "11000",
           "11001",
-          "11001",
-          "11110"
+          "11001"
         ],
         [
-          "110101",
-          "111111",
-          "111100",
-          "1011",
-          "11000",
+          "110111",
           "110010",
-          "110011",
-          "111100"
-        ],
-        [
-          "110101",
-          "111111",
-          "111100",
+          "110010",
           "1011",
-          "11000",
-          "1100101",
-          "110011",
-          "111100"
+          "110001",
+          "110001",
+          "110010",
+          "110010"
         ]
       ],
       "leaf": [
@@ -571,20 +549,10 @@
           false,
           false,
           true,
-          true,
+          false,
           false,
           false,
           false
-        ],
-        [
-          true,
-          true,
-          true,
-          true,
-          true,
-          false,
-          true,
-          true
         ],
         [
           true,
@@ -600,9 +568,9 @@
     },
     "audit": {
       "points": 2000,
-      "violations": 24,
-      "rate_percent": 1.2,
-      "bound_percent": 1.7,
+      "violations": 22,
+      "rate_percent": 1.1,
+      "bound_percent": 1.6,
       "confidence_percent": 95
     }
   },
@@ -619,14 +587,14 @@
       "outside_exact_percent": 1.1
     },
     "art": {
-      "leaves": 17,
-      "evals": 1053,
-      "generated": 960,
-      "max_error": 2.35,
-      "within_percent": 99.1,
+      "leaves": 16,
+      "evals": 991,
+      "generated": 900,
+      "max_error": 1.75,
+      "within_percent": 98.7,
       "outside_percent": 0.0,
-      "within_inside_percent": 99.1,
-      "depth": 6
+      "within_inside_percent": 98.7,
+      "depth": 5
     },
     "slice_x2": 2.0,
     "grid": 240,

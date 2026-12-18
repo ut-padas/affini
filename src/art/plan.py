@@ -82,12 +82,12 @@ class ARTPlan:
         # Every node's training budget, n = ceil(m p) in the companion (m: sample_multiplier).
         self.n_target = 0 if self.convex_sampling else math.ceil(s.sample_multiplier * self.n_coefficients)
         self.n_val = int(s.validation_samples)
-        self.min_side = self.n_coefficients + int(s.min_side_margin)
-        if not self.convex_sampling and self.n_target < 2 * self.min_side:
+        minimum = max(self.n_coefficients, s.min_side_points, math.ceil(s.min_side_fraction * self.n_target))
+        if not self.convex_sampling and self.n_target < 2 * minimum:
             raise ValueError(
                 f"ART nodes get {self.n_target} training points, fewer than twice the "
-                f"minimum side size {self.min_side}: no split could ever be made. Raise "
-                f"art.sample_multiplier or lower art.min_side_margin."
+                f"minimum side size {minimum}: no split could ever be made. Raise "
+                f"art.sample_multiplier or lower the minimum child size."
             )
         if config.max_levels > MAX_DEPTH_LIMIT:
             raise ValueError(f"ART supports max_levels <= {MAX_DEPTH_LIMIT}; got {config.max_levels}.")
@@ -101,9 +101,13 @@ class ARTPlan:
         }
         self.counters = {
             "splits": 0, "split_failed": 0, "rank_deficient": 0, "insufficient_sampling": 0,
-            "soft_improved": 0, "soft_gradient_converged": 0, "soft_line_search_stalled": 0,
+            "soft_fallback": 0, "soft_gradient_converged": 0, "soft_line_search_stalled": 0,
             "soft_gate_saturated": 0, "soft_nonfinite": 0, "soft_iteration_limit": 0,
         }  # fmt: skip
+
+    def minimum_side(self, counts: Array) -> Array:
+        """Minimum inherited rows per child before the node's next top-up."""
+        return xp.maximum(self.settings.min_side_points, xp.ceil(counts * self.settings.min_side_fraction).astype(xp.int64))
 
     def work_sizes(self, counts: np.ndarray) -> np.ndarray:
         """Points each queued node will occupy on the device: after top-up (or augmentation) and validation."""
@@ -380,7 +384,7 @@ class ARTPlan:
         starts = xp.r_[0, xp.cumsum(counts)[:-1]]
         n_right = xp.rint(segment_sum(right.astype(xp.float64), starts)).astype(xp.int64)
         cut = counts - n_right
-        valid = xp.all(xp.isfinite(w), axis=1) & xp.isfinite(z) & (cut >= self.min_side) & (n_right >= self.min_side)
+        valid = xp.all(xp.isfinite(w), axis=1) & xp.isfinite(z) & (xp.minimum(cut, n_right) >= self.minimum_side(counts))
         side = plane_scores(U[order], w[labels]) - z[labels] >= 0
         pos = xp.arange(int(labels.shape[0])) - starts[labels]
         if not bool(xp.all((side == (pos >= cut[labels])) | ~valid[labels])):
@@ -416,16 +420,16 @@ class ARTPlan:
         if mode == "gap":
             scores = plane_scores(U, lead[data.labels])
             order = sort_by_block_then_value(scores, data.labels)
-            ok, _, z = gap_cuts(scores[order], data.labels, data.counts, self.min_side)
+            ok, _, z = gap_cuts(scores[order], data.labels, data.counts, self.minimum_side(data.counts)[data.labels])
             return lead, xp.where(ok, z, xp.nan)
         rows = self._split_rows(data, U)
         bank = self._direction_bank(rows, lead, V, M, width, keys)
         search_rows = self._search_rows(rows)
-        w, z, sse = self._bins_search(rows, bank, search_rows)
+        w, z, _ = self._bins_search(rows, bank, search_rows)
         if mode == "soft":
             if progress is not None:
                 progress()
-            w, z = self._soft_refine(rows, w, z, sse, progress, search_rows)
+            w, z = self._soft_refine(search_rows, w, z, progress)
         return w, z
 
     def _metric_basis(self, data: SplitData, splitter) -> tuple[Array, Array]:
@@ -483,7 +487,7 @@ class ARTPlan:
         The rows whose fits rank the bins search's cuts and drive the soft search: ``rows`` (the
         leaf model's features), or from ``ARTSettings.affine_search_from`` coefficients the same
         points with affine features ``[u, 1]``, whose fits cost ``(d + 1)^3`` instead of ``p^3``
-        per system. Candidates are always judged by ``rows``' hard SSE.
+        per system. The screened binned candidates are ranked by the leaf model's hard SSE.
         """
         start = self.settings.affine_search_from
         if start is None or self.n_coefficients < start or rows.Phi.shape[1] == self.d + 1:
@@ -493,7 +497,7 @@ class ARTPlan:
 
     def _bins_search(self, rows: SplitRows, bank: Array, search_rows: SplitRows) -> tuple[Array, Array, Array]:
         """
-        The bins search: along every bank direction, evaluate ``n_bins - 1`` quantile cut positions
+        The bins search: along every bank direction, evaluate up to ``n_bins - 1`` quantile cuts
         from per-bin sums of ``search_rows`` (``SplitRows.cut_sums``: one data pass per direction),
         keep the ``n_screened`` best per node as a screen, then recompute their SSE directly
         with the leaf model's ``rows`` (``hard_sse``) and return the best ``(w, z)`` and its SSE.
@@ -501,14 +505,17 @@ class ARTPlan:
         The SSE is the hard objective ``SSE(a, z)`` of the companion.
         """
         K, D, _ = bank.shape
-        nb = self.settings.n_bins
-        b = xp.arange(1, nb)
-        n = rows.counts
-        # Only nodes that can keep min_side points on both sides have candidates (sparse nodes
-        # of convex-combination sampling may not); every index below stays inside its own node's block.
-        eligible = n >= 2 * self.min_side
-        pos = xp.clip(xp.round(b[None, :] * n[:, None] / nb).astype(xp.int64), self.min_side, xp.maximum(n - self.min_side, self.min_side)[:, None])
-        pos = xp.clip(pos, 1, xp.maximum(n - 1, 1)[:, None])
+        n, p = rows.counts, self.n_coefficients
+        minimum = xp.maximum(p, self.minimum_side(n))
+        # Mixed-size batches pad short rows with repeated boundaries, never extra candidates.
+        bins = xp.clip(n // p, 2, self.settings.n_bins)
+        nb = int(xp.max(bins))
+        b = xp.arange(1, nb)[None, :]
+        eligible = (b < bins[:, None]) & (n >= 2 * minimum)[:, None]
+        b = xp.minimum(b, bins[:, None] - 1)
+        pos = xp.rint(b * n[:, None] / bins[:, None]).astype(xp.int64)
+        margin = xp.minimum(minimum, n // 2)
+        pos = xp.clip(pos, margin[:, None], (n - margin)[:, None])
         screen = xp.full((K, D, nb - 1), xp.inf)
         z_all = xp.full((K, D, nb - 1), xp.nan)
         for j in range(D):
@@ -516,7 +523,7 @@ class ARTPlan:
             order = sort_by_block_then_value(s, rows.labels)
             ss = s[order]
             at = rows.starts[:, None] + pos  # first right-side row of each candidate
-            ok = eligible[:, None] & (pos >= self.min_side) & (n[:, None] - pos >= self.min_side) & (ss[at] > ss[at - 1])
+            ok = eligible & (ss[at] > ss[at - 1])
             # Per node only (batched products over its own sorted rows), so nothing
             # depends on the other nodes of the batch.
             GL, BL, CL, GR, BR, CR = search_rows.cut_sums(order, pos)
@@ -537,19 +544,18 @@ class ARTPlan:
             w = bank[xp.arange(K), j]
             z = z_all[xp.arange(K), j, i]
             z = xp.where(xp.isfinite(flat[xp.arange(K), c]), z, xp.nan)
-            sse, _ = hard_sse(rows, w, xp.where(xp.isfinite(z), z, xp.inf), self.min_side)
+            sse, _ = hard_sse(rows, w, xp.where(xp.isfinite(z), z, xp.inf), minimum)
             better = sse < best_sse
             best_w = xp.where(better[:, None], w, best_w)
             best_z = xp.where(better, z, best_z)
             best_sse = xp.minimum(sse, best_sse)
         return best_w, best_z, best_sse
 
-    def _soft_refine(self, rows: SplitRows, w0: Array, z0: Array, sse0: Array, progress,
-                     search_rows: SplitRows) -> tuple[Array, Array]:  # fmt: skip
+    def _soft_refine(self, rows: SplitRows, w0: Array, z0: Array, progress) -> tuple[Array, Array]:
         """
         The soft search: polish each bins-search plane by projected gradient descent on the consistent soft
         objective ``J(w, z) = min_B F`` (``J_h`` in the companion) of the children's fits on
-        ``search_rows`` (``rows``, or their affine features, see ``_search_rows``), with a fixed ridge (0 for
+        ``rows`` (see ``_search_rows``), with a fixed ridge (0 for
         ``leaf_fit="lstsq"``), a
         fixed gate width ``T = soft_temperature`` times the node's ``std(w^T u)`` along the start plane,
         or its median nearest-neighbour distance (``soft_temperature_scale``; ``h`` in the companion), floored
@@ -562,9 +568,8 @@ class ARTPlan:
         derivative vanished), ``soft_gradient_converged`` (even a first-order step of
         one gate width could not beat the margin), ``soft_line_search_stalled`` (no trial
         qualified otherwise), ``soft_nonfinite`` (objective or gap not finite) or
-        ``soft_iteration_limit``. The result is hardened (``z`` moved to the first
-        right-side score) and kept only if its directly refit hard SSE on ``rows`` (the leaf
-        model's) beats the bins-search incumbent's; otherwise the incumbent is returned.
+        ``soft_iteration_limit``. Keep the last feasible accepted plane, starting with the
+        binned cut. A child may have fewer than p rows until top-up, so there is no hard refit.
         """
         s_cfg = self.settings
         delta = s_cfg.soft_weight_floor
@@ -587,18 +592,33 @@ class ARTPlan:
         active = ok0.copy()
 
         def gate(w_, z_):
-            return soft_gates(search_rows, w_, z_, T, delta)
+            return soft_gates(rows, w_, z_, T, delta)
 
         reasons = ("soft_nonfinite", "soft_gate_saturated", "soft_gradient_converged", "soft_line_search_stalled")
         stops = xp.zeros(len(reasons), dtype=xp.uint64)  # summed on the device, read once at the end
-        for it in range(s_cfg.soft_iters):
+        minimum = self.minimum_side(rows.counts)
+        last_w, last_z = w0, z0
+        fallback = xp.zeros_like(active)
+        for it in range(s_cfg.soft_iters + 1):
             if not bool(xp.any(active)):
+                break
+            if it:
+                # Both backends leave only nodes that accepted a step active. Allow the
+                # optimizer to cross an infeasible region and return to feasibility.
+                right = plane_scores(rows.U, w[lab]) >= z[lab]
+                count = rows.reduce(right.astype(xp.float64))
+                feasible = xp.isfinite(z) & (xp.minimum(count, n - count) >= minimum)
+                keep = active & feasible
+                last_w = xp.where(keep[:, None], w, last_w)
+                last_z = xp.where(keep, z, last_z)
+                fallback = xp.where(active, ~feasible, fallback)
+            if it == s_cfg.soft_iters:
                 break
             if progress is not None and it % 4 == 3:
                 progress()
-            J, g_w, g_z, rL, rR, pen, gap, sp_sum = soft_objective(search_rows, w, z, T, delta)
+            J, g_w, g_z, rL, rR, pen, gap, sp_sum = soft_objective(rows, w, z, T, delta)
             if IS_CUPY_BACKEND:  # fused step: w, z, active and stops updated in place, no host reads
-                soft_step(search_rows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, 12)
+                soft_step(rows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, 12)
                 continue
             g_w = g_w - xp.sum(g_w * w, axis=1, keepdims=True) * w  # tangent to |w| = 1
             gn2 = xp.sum(g_w**2, axis=1) + g_z**2
@@ -612,7 +632,7 @@ class ARTPlan:
                 w_t = unit_rows(w - alpha[:, None] * g_w)
                 z_t = z - alpha * g_z
                 WLt, WRt, _ = gate(w_t, z_t)
-                Ft = (search_rows.reduce(WLt * rL + WRt * rR) + pen) / n
+                Ft = (rows.reduce(WLt * rL + WRt * rR) + pen) / n
                 accept = active & finite & ~taken & (Ft <= J - 1e-4 * alpha * gn2) & (J - Ft > margin)
                 w = xp.where(accept[:, None], w_t, w)
                 z = xp.where(accept, z_t, z)
@@ -628,12 +648,8 @@ class ARTPlan:
             self.counters[name] += int(count)
         self.counters["soft_iteration_limit"] += int(xp.sum(active))
 
-        # Harden: move z to the first right-side score so the predicate reproduces the cut.
-        s = plane_scores(rows.U, w[lab])
-        first_right = sort_by_block_then_value(xp.where(s >= z[lab], s, xp.inf), lab)[rows.starts]
-        z_h = s[first_right]
-        z_h = xp.where(s[first_right] >= z, z_h, xp.nan)
-        sse, _ = hard_sse(rows, w, xp.where(xp.isfinite(z_h), z_h, xp.inf), self.min_side)
-        better = ok0 & (sse < sse0)
-        self.counters["soft_improved"] += int(xp.sum(better))
-        return xp.where(better[:, None], w, w0), xp.where(better, z_h, z0)
+        self.counters["soft_fallback"] += int(xp.sum(fallback))
+        # Snap to the first right-side score without changing the selected partition.
+        s = plane_scores(rows.U, last_w[lab])
+        z_h = -reduce_max_1d(xp.where(s >= last_z[lab], -s, -xp.inf), rows.starts)
+        return last_w, xp.where(ok0, z_h, z0)

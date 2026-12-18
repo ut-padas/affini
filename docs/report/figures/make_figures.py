@@ -419,8 +419,8 @@ def record_art() -> tuple[AdaptiveSurrogate, dict, dict, ARTPlan]:
                                          (to_host(w)[j].copy(), float(to_host(z)[j]), float(to_host(sse)[j])))  # fmt: skip
         return w, z, sse
 
-    def soft_refine(self, rows, w0, z0, sse0, progress, search_rows):
-        w, z = soft_fn(self, rows, w0, z0, sse0, progress, search_rows)
+    def soft_refine(self, rows, w0, z0, progress):
+        w, z = soft_fn(self, rows, w0, z0, progress)
         for j, code in enumerate(current["split_codes"]):
             searches[code].final = (to_host(w)[j].copy(), float(to_host(z)[j]))
         return w, z
@@ -1421,7 +1421,7 @@ def art_split(nodes: list[Node], searches: dict, plan: ARTPlan) -> dict:
         return SplitRows(rec.U, rec.Y, rec.Phi, np.zeros(len(rec.U), dtype=np.int64), np.array([len(rec.U)]))
 
     def sse(rec: SplitRecord, w, z) -> float:
-        return float(hard_sse(rows_of(rec), np.asarray(w)[None], np.array([z]), plan.min_side)[0][0])
+        return float(hard_sse(rows_of(rec), np.asarray(w)[None], np.array([z]), plan.n_coefficients)[0][0])
 
     # One recorded search per node the plan tried to split, and one for every split node of the tree.
     split_codes = {n.code for n in nodes if n.plane is not None}
@@ -1508,7 +1508,8 @@ def art_split(nodes: list[Node], searches: dict, plan: ARTPlan) -> dict:
     # The bins search along the direction it chose: the node's rows sorted by score and cut into
     # n_bins bins of nearly equal count, at the positions ARTPlan._bins_search uses; every bin
     # boundary is a candidate cut, and each cut's error comes from the two fits it leaves.
-    nb, m = settings.n_bins, plan.min_side
+    m = max(plan.n_coefficients, int(plan.minimum_side(np.array([len(rec.U)]))[0]))
+    nb = min(settings.n_bins, len(rec.U) // plan.n_coefficients)
     s_b = to_host(plane_scores(rec.U, np.broadcast_to(w_b, rec.U.shape)))  # the library's scores, to the bit
     n_pts = len(s_b)
     pos = np.clip(np.round(np.arange(1, nb) * n_pts / nb).astype(np.int64), m, max(n_pts - m, m))
@@ -1581,7 +1582,7 @@ def art_split(nodes: list[Node], searches: dict, plan: ARTPlan) -> dict:
                       "sse_bins": round(sse_b / n, 3), "sse_final": round(sse(rec, w, z) / n, 3),
                       "gain_percent": round(100 * gains[code]), "improved": sum(g > 1e-12 for g in gains.values()),
                       "searched": len(gains), "left": int((~right).sum()), "right": int(right.sum()),
-                      "n_bins": settings.n_bins, "soft_iters": settings.soft_iters,
+                      "n_bins": nb, "soft_iters": settings.soft_iters,
                       "affine_search_from": settings.affine_search_from,
                       "temperature": settings.soft_temperature,
                       "art_worst": round(worst(right), 2), "afinni_worst": round(worst(afinni_low), 2),

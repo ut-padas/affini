@@ -207,12 +207,12 @@ Settings are in `art=ARTSettings(...)`:
 | Setting | Meaning |
 |---|---|
 | `roots` | `"box"` (one root, as in the reference ART; no initial clustering), `"grid"` (`num_initial_clusters` cells over the domain), or `"voronoi"` (the cells of the initial clustering's centres, for comparisons with AFINNI's forest) |
-| `split_search` | how a rejected node's plane is chosen: `"soft"` (default; the bins search, then the reference ART's soft-oblique optimizer in a consistent form, kept only if its hard fit is better), `"bins"` (the bins search over `n_directions` directions × `n_bins` cuts only), `"gap"` (the split strategy's direction, cut near the median) |
+| `split_search` | how a rejected node's plane is chosen: `"soft"` (default; start at the best screened binned plane and keep the last feasible accepted optimizer iterate, falling back to the starting plane if necessary), `"bins"` (up to `min(n_bins, floor(n/p)) - 1` cuts per direction), `"gap"` (the split strategy's direction, cut near the median) |
 | `sampling` | `"hit_and_run"` (default), or `"convex_combination"`: AFINNI's convex-combination augmentation, to compare predictors on one tree |
 | `store_trust_matrix` | keep the trust matrix per leaf (needed only by `predictor="knn"`) |
-| `sample_multiplier` | every node is topped up to `ceil(multiplier * (d + 1))` training points before it is fitted (reference ART: 50) |
+| `sample_multiplier` | each hit-and-run node is topped up to `ceil(multiplier * p)` training points before fitting, with p = d + 1 for affine leaves and (d + 1)(d + 2)/2 for quadratic leaves |
 | `validation_samples` | fresh points per node on which the deployed model is checked; a diagnostic |
-| `min_side_margin` | a split leaves at least `d + 1 + margin` points on each side |
+| `min_side_points`, `min_side_fraction` | Each child must inherit at least `max(min_side_points, ceil(min_side_fraction * n))` of the n rows being split (defaults 1 and 0.05). Binned candidates also need p rows per child for hard fits, where p counts leaf coefficients. Soft refinement may cross infeasible planes. The returned plane needs no hard refit or hard error improvement. |
 | `walk_steps`, `max_walk_steps`, `mixing_z` | hit-and-run steps per new point (box and grid roots are sampled exactly); chains that still drift between their halfway and last step are lengthened up to `max_walk_steps`; chains that did not move are rerun with coordinate directions; a node still drifting, stuck or with an infeasible step is marked `insufficient_sampling` (training warns) |
 | `n_bins`, `n_directions`, `n_screened`, `soft_iters`, `soft_temperature` | the bins search and the soft optimizer (defaults: 16, 6, 3, 200, 0.1) |
 | `steal_min_load`, `steal_size` | work-stealing thresholds in work units: points after top-up and validation (default: a few nodes) |

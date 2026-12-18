@@ -53,7 +53,7 @@ def constants() -> dict:
         "rounding": re.search(r"margin = gap \+ (\d+) \* eps", src).group(1),
         "saturation": re.search(r"sp_sum / n < ([0-9.e-]+)\)", src).group(1),
     }
-    if (f"soft_step(search_rows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, {raw['halvings']})" not in src
+    if (f"soft_step(rows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, {raw['halvings']})" not in src
             or f"J[k] - {raw['armijo']} * a * gn2[k]" not in cu
             or f"margin[k] = gap[k] + {raw['rounding']} * eps" not in cu
             or f"sp_sum[k] / n[k] < {raw['saturation']}" not in cu
@@ -90,6 +90,8 @@ def replay(rec, plan: ARTPlan, ridge: float, c: dict) -> dict:
     T = s_cfg.soft_temperature * np.sqrt(
         np.maximum(var, (64 * EPS * np.maximum(np.abs(mean), 1e-300)) ** 2)
     )
+    minimum = max(s_cfg.min_side_points, int(np.ceil(s_cfg.min_side_fraction * len(rec.U))))
+    saved_w, saved_z, fallback = w, z, False
     its, reason = [], "soft_iteration_limit"
     for _ in range(s_cfg.soft_iters):
         J, g_w, g_z, rL, rR, pen, gap, sp_sum = soft_objective(rows, w, z, T, delta)
@@ -112,6 +114,10 @@ def replay(rec, plan: ARTPlan, ridge: float, c: dict) -> dict:
                            "accepted": ok})  # fmt: skip
             if ok:
                 w, z, taken = w_t, z_t, True
+                right = int(np.sum(plane_scores(rows.U, w[rows.labels]) >= z[0]))
+                fallback = min(right, len(rec.U) - right) < minimum
+                if not fallback:
+                    saved_w, saved_z = w, z
                 break
             alpha = alpha * 0.5
         its.append({"J": float(J[0]), "gap": float(gap[0]), "margin": float(margin[0]), "gn2": float(gn2[0]),
@@ -121,12 +127,11 @@ def replay(rec, plan: ARTPlan, ridge: float, c: dict) -> dict:
             flat = finite and not saturated and T[0] * np.sqrt(gn2[0]) <= margin[0]
             reason = REASONS[0 if not finite else 1 if saturated else 2 if flat else 3]
             break
-    # Harden as the library does: z moves to the first right-side score, kept only if the hard SSE improves.
-    s = plane_scores(rows.U, w[rows.labels])
-    z_h = s[s >= z[0]].min()
-    sse = float(hard_sse(rows, w, np.array([z_h]), plan.min_side)[0][0])
-    better = sse < rec.bins[2]
-    final = (w[0], float(z_h)) if better else (rec.bins[0], rec.bins[1])
+    # Measure hard error for the illustration only, after selecting the last feasible plane.
+    s = plane_scores(rows.U, saved_w[rows.labels])
+    z_h = s[s >= saved_z[0]].min()
+    final = (saved_w[0], float(z_h))
+    sse = float(hard_sse(rows, saved_w, np.array([z_h]), plan.n_coefficients)[0][0])
     if not (np.array_equal(final[0], rec.final[0]) and final[1] == rec.final[1]):
         raise SystemExit(
             "The replayed soft search does not end at the plane the library chose."
@@ -136,7 +141,7 @@ def replay(rec, plan: ARTPlan, ridge: float, c: dict) -> dict:
         "reason": reason,
         "T": float(T[0]),
         "sse_final": sse,
-        "better": bool(better),
+        "fallback": fallback,
     }
 
 
@@ -282,7 +287,7 @@ def run_panel(node: dict, sse_bins: float, n: int) -> None:
     bx.bar(t[~took], tried[~took], width=0.7, color=RED, lw=0)
     bx.set_ylabel("trials", fontsize=7, labelpad=1)
     bx.set_xlabel("iteration $t$", fontsize=7, labelpad=1)
-    bx.set_yticks([1, len(its[-1]["trials"])])
+    bx.set_yticks([1, tried.max()])
     for a in (ax, bx):
         a.tick_params(labelsize=6.5, length=2, pad=1)
         for side in ("top", "right"):
@@ -318,7 +323,7 @@ def stop_panel(node: dict) -> None:
         )
         ax.scatter(m[acc], dF[acc], s=16, c=DARK, lw=0, zorder=4)
         ax.set_yscale("symlog", linthresh=lin, linscale=0.6)
-        ax.set_ylim(-1e-6, 1e-1)
+        ax.set_ylim(-1e-4, 1e-1)
         ax.set_xlim(-0.6, 11.6)
         ax.set_xticks([0, 4, 8, 11])
         ax.set_title(
@@ -385,7 +390,7 @@ def main() -> None:
     nodes = {code: replay(rec, plan, ridge, c) for code, rec in searches.items()}
     counted = {r: sum(v["reason"] == r for v in nodes.values()) for r in REASONS}
     if any(counted[r] != plan.counters[r] for r in REASONS) or \
-            sum(v["better"] for v in nodes.values()) != plan.counters["soft_improved"]:  # fmt: skip
+            sum(v["fallback"] for v in nodes.values()) != plan.counters["soft_fallback"]:  # fmt: skip
         raise SystemExit(
             "The replayed stop reasons do not add up to the plan's counters."
         )
@@ -437,7 +442,7 @@ def main() -> None:
         "fits": len(forms), "residual_form_error_percent": round(100 * float(res_err.max())),
         "sum_form_off": int(sum_off.sum()), "exact_gap_range": [f"{forms[:, 2].min():.0e}", f"{forms[:, 2].max():.0e}"],
         "nodes": len(nodes), "counters": {r: counted[r] for r in REASONS},
-        "improved": plan.counters["soft_improved"],
+        "fallback": plan.counters["soft_fallback"],
         "iterations_all": sum(len(v["its"]) for v in nodes.values()),
         "trials_all": sum(len(i["trials"]) for i in every),
     }  # fmt: skip

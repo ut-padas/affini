@@ -147,7 +147,7 @@
   ln(0, [each other node at the depth limit becomes a leaf anyway], note: [`max_depth`]),
   ln(0, [*parallel for* each other node $C$]),
   ln(1, [$(a, z) <-$ split search on the points of $C$], note: [@alg:search]),
-  ln(1, [*if* a side would hold fewer than $p$ points: $C$ becomes a leaf], note: [`split_failed`]),
+  ln(1, [*if* no feasible plane is available: $C$ becomes a leaf], note: [`split_failed`]),
   ln(1, [$Cm <- {x in C : a^top u(x) < z}$, #h(0.3em) $Cp <- {x in C : a^top u(x) >= z}$]),
   ln(1, [their regions: $Omega_C$ with the row $a^top u <= z$, or $a^top u >= z$, added]),
   ln(1, [their locational codes: $2 pi$ and $2 pi + 1$; record $(pi, a, z)$]),
@@ -169,12 +169,12 @@
   require[the points of a node in normalized coordinates $u$, their values in units of the tolerance],
   ensure[a plane $(a, z)$ with $norm(a) = 1$],
   ln(0, [directions $<-$ the Hessian-informed one, further eigenvectors, the points' principal one, random ones], note: [$n_"dir"$ in all]),
-  ln(0, [*for* each direction $a$ and each of $n_"bins" - 1$ cuts $z$ at quantiles of $a^top u$]),
+  ln(0, [*for* each direction $a$ and up to $min(n_"bins", floor(n/p)) - 1$ quantile cuts of $a^top u$]),
   ln(1, [score $(a, z)$ by the squared error of two affine fits, one per side]),
   ln(0, [$(a, z) <-$ the best candidate], note: [the best few are refitted exactly]),
   ln(0, [*repeat* at most `soft_iters` times], note: [soft search]),
   ln(1, [step $(a, z)$ down the gradient of $J_h$, keeping $norm(a) = 1$], note: [@eq:soft]),
-  ln(0, [move $z$ to the first point on the right; keep the result only if its two hard fits are better]),
+  ln(0, [return the last feasible iterate with $z$ at the first right-hand score]),
 )
 #let search-code = (label: <alg:search>, lines: search)
 
@@ -934,7 +934,6 @@ $u in [0, 1]^d$ of that box.
   (panel("art-level-3"), [depth 3: #ex.art.levels.at(3).nodes nodes, #ex.art.levels.at(3).accepted accepted]),
   (panel("art-level-4"), [depth 4: #ex.art.levels.at(4).nodes nodes, #ex.art.levels.at(4).accepted accepted]),
   (panel("art-level-5"), [depth 5: #ex.art.levels.at(5).nodes nodes, #ex.art.levels.at(5).accepted accepted]),
-  (panel("art-level-6"), [depth 6: #ex.art.levels.at(6).nodes nodes, #ex.art.levels.at(6).accepted accepted]),
   (panel("art-partition", width: 44%), [the #ex.compare.art.leaves leaves]),
 )
 
@@ -1053,13 +1052,12 @@ give the cell's position.
   arrows: false,
   (panel("morton-code", width: 92%), [Morton code #raw("1001"): quarter #raw("10"), then its
     quarter #raw("01")]),
-  (panel("morton-art", width: 92%), [ART code #raw(ex.art.locational_code.leaf): six turns,
-    and the shape needs the six planes]),
+  (panel("morton-art", width: 92%), [ART code #raw(ex.art.locational_code.leaf): one plane per turn]),
   (panel("code-capacity", width: 100%), [levels that fit in a 64-bit code]),
   caption: brief([What a locational code says about a cell], [What a code says about a cell. *Left.* The Morton code
     #raw("1001") picks the top-left quarter (#raw("10")) and then its bottom-right quarter
     (#raw("01")). The code alone gives the box. *Middle.* ART's leaf
-    #raw(ex.art.locational_code.leaf) and the planes of its six ancestors, numbered by depth.
+    #raw(ex.art.locational_code.leaf) and the planes of its #ex.art.locational_code.depth ancestors, numbered by depth.
     Its code records which side of each plane the leaf is on, but not where the planes are.
     *Right.* How deep a tree a 64-bit code can name as the dimension grows.]),
 ) <fig:morton>
@@ -1209,8 +1207,8 @@ node's small region.
 #question[A node is rejected. Of all the planes that cut its region in two, which one?]
 
 AFINNI computes its cut in closed form from the curvature, whereas ART _searches_ for it. The
-best plane is the one for which two affine models, one on each side, fit the node's points
-best, measured by the same error that the children's least-squares fits will minimize.
+initial search ranks cuts by the error of two affine fits, one on each side.
+The optimizer then refines the plane using a smooth objective.
 
 #definition(title: [the split objective])[
   Consider a node with points $u_i$ and values $y_i = f(x_i) slash atol$. The _hard_ objective
@@ -1218,7 +1216,8 @@ best, measured by the same error that the children's least-squares fits will min
   $ "SSE"(a, z) = min_(phi_(-1), phi_1 "affine") sum_i cases(
     (y_i - phi_(-1)(u_i))^2 & "if" a^top u_i < z,
     (y_i - phi_1(u_i))^2 & "if" a^top u_i >= z ) $ <eq:hard>
-  Only planes that leave at least $p$ points on each side are admitted.
+  The initial search requires at least $p$ rows per fit. With $n$ samples, it uses at most
+  $floor(n/p)$ bins per direction.
 ] <def:objective>
 
 #filmstrip(
@@ -1335,10 +1334,13 @@ fit and the objective use the same weights, floor and ridge.
   the plane, routing could still send it to the sibling.
 ] <inv:predicate>
 
+#pagebreak(weak: true)
 #implementation(title: [In the code])[
-  - ART keeps the soft result only if its two _hard_ fits are better than the
-    enumeration's, so the soft search can only improve a split. On the example, it improved
-    #ex.art.split.improved of the #ex.art.split.searched nodes that were split.
+  - Initialize the saved plane with the best binned cut. Replace it after every accepted
+    step leaving at least $max(k, ceil(rho n))$ points per side, where $k$ is
+    `min_side_points` and $rho$ is `min_side_fraction`. The search can cross an infeasible
+    plane. ART returns the last saved plane and tops up each child before fitting.
+    Hard error fell at #ex.art.split.improved of #ex.art.split.searched splits in the example.
   - The gate width $h$ is `soft_temperature` $= #ex.art.split.temperature$ times the
     standard deviation of the scores $a^top u$, and the search takes at most
     `soft_iters` $= #ex.art.split.soft_iters$ steps.
@@ -1346,7 +1348,7 @@ fit and the objective use the same weights, floor and ridge.
     leaves from $d = #range(1, 200).find(d => (d + 1) * (d + 2) / 2 >= ex.art.split.affine_search_from)$),
     both searches fit the two children with affine models $[u, 1]$. An affine model has $d + 1$
     coefficients instead of the leaf model's $p$, so a fit costs $(d + 1)^3$ instead of $p^3$. The bins search's
-    best cuts and the soft result are still judged by the leaf model's hard fits, and the leaves are
+    best cuts are judged by the leaf model’s hard fits, and the leaves are
     fitted with the leaf model. Below that size the saving is small, so the search ranks cuts by
     the model the leaf will use.
   - `split_search="bins"` stops after the enumeration, and `"gap"` cuts along the
@@ -1700,7 +1702,7 @@ scattered places in memory.
 === Every candidate cut in one pass
 
 #let bins = ex.art.split.bins
-The bins search (@sec:plane) scores $n_"bins" - 1$ cuts along each of
+The bins search (@sec:plane) scores up to $n_"bins" - 1$ cuts along each of
 #ex.defaults.n_directions directions in every node. Refitting each candidate cut from its
 points would read every point once per cut.
 
@@ -2345,10 +2347,10 @@ code: a field of `TrainingConfig` or `ARTSettings`, an argument of `predict`, or
   [Mixing check], [A chain whose endpoint still drifts between its halfway step and its last step, by a standardized mean difference above 4, continues with its steps doubled, up to $4 tau = 80$ steps.], [`mixing_z=4` \ `max_walk_steps`],
   [Validation points], [none], [`validation_samples=0`],
   [Split directions], [$n_"dir" = 6$ directions per node: the Hessian-informed one, from the Hessian estimated from function values, further eigenvectors of that Hessian, the points' principal direction and random directions], [`n_directions=6`],
-  [Split search], [the soft search (@alg:search). The bins search scores $n_"bins" - 1 = 15$ cuts along each direction from running sums, and refits the 3 best candidates directly, each side on its own points. The soft search then takes at most 200 steps from the best candidate, and ART keeps its plane only if the plane's two hard fits are better.], [`split_search="soft"` \ `n_bins=16` \ `n_screened=3` \ `soft_iters=200`],
+  [Split search], [the soft search (@alg:search). The bins search scores up to $n_"bins" - 1$ cuts along each direction from running sums, and refits the 3 best candidates directly, each side on its own points. The soft search then takes at most 200 steps from the best candidate, and keeps the last feasible plane.], [`split_search="soft"` \ `n_bins=16` \ `n_screened=3` \ `soft_iters=200`],
   [Soft gate], [width $h$ equal to $0.1$ times the standard deviation of the node's scores, and weight floor $delta = 10^(-8)$], [`soft_temperature=0.1` \ `soft_weight_floor=1e-8`],
-  [Affine search fits], [From $p = 100$ leaf coefficients, the search ranks its cuts with affine fits, and the leaf model judges the screened candidates and the soft result. In this study, that applies to quadratic leaves on Lorenz-96 at $d >= 20$.], [`affine_search_from=100`],
-  [Split margin], [Each side of a split keeps at least $p$ points.], [`min_side_margin=0`],
+  [Affine search fits], [From $p = 100$ leaf coefficients, the search ranks its cuts with affine fits, and the leaf model judges the screened binned candidates. In this study, that applies to quadratic leaves on Lorenz-96 at $d >= 20$.], [`affine_search_from=100`],
+  [Child size], [Each side keeps at least 5% of the split rows and at least one point. The initial bins also require $p$ points per side.], [`min_side_fraction=0.05` \ `min_side_points=1`],
   [Depth], [at most 62 levels, the deepest that the locational codes allow], [`max_levels=62`],
   [Prediction], [the model of the leaf that the query is routed to], [`predict(X)`],
 ) <tab:settings-art>
@@ -3147,15 +3149,12 @@ cheap, because $rho_kappa$ is the search's own $kappa$-th distance, but the code
 ) <fig:apx-soft>
 
 The search starts from the bins plane at $J = #apx-soft.J_first$ and takes #apx-soft.steps steps
-in #apx-soft.iterations iterations, down to $J = #apx-soft.J_last$. The first steps are long, and
-the search took #apx-soft.first_trial_steps of its steps at the first trial. Later the first
-trial overshoots. The line search then halves the step more and more often before a trial
-passes, and some iterations need all #apx-soft.halvings trials. In the last iteration no trial passes.
-Every trial _raises_ the frozen objective, by at least #apx-soft-sci(apx-soft.last_best), and
-the search stops with `soft_line_search_stalled`. Hardening the plane then takes the node's hard
-error from #apx-soft.hard_bins to #apx-soft.hard_final, and that decrease is why the result is
-kept. Every step had to pass a test that does not trust the computed models, and such a search
-is a _monitored descent_.
+in #apx-soft.iterations iterations. The last iteration starts at $J = #apx-soft.J_last$.
+The first trial succeeds on #apx-soft.first_trial_steps steps. Each accepted step must
+decrease the frozen objective enough to pass both tests. The search stops at
+#raw(apx-soft.reason). The initial and returned planes have hard errors
+#apx-soft.hard_bins and #apx-soft.hard_final. These measurements illustrate the two
+partitions. The optimizer tracks feasibility without refitting the hard children.
 
 #translate(caption: brief([The monitored soft search in symbols], [The quantities of one step of the soft search, in words and in symbols.]),
   [the models computed at the plane $theta_t = (a, z)$, which are not the exact minimizers $B^*$, and the objective that the code evaluates there], [$tilde(B)_t$ (`beta`), #h(0.3em) $J_t = F(theta_t, tilde(B)_t) >= J_h (theta_t)$ (`J`)],
@@ -3222,8 +3221,8 @@ sums is off by more than a factor of two for #apx-soft.sum_form_off of them.
     - `soft_iteration_limit`: the search is still stepping after `soft_iters`
       $= #apx-soft.soft_iters$ iterations.
     On the example, #apx-soft.counters.soft_line_search_stalled of the #apx-soft.nodes searches
-    stalled and #apx-soft.counters.soft_iteration_limit reached the limit. #apx-soft.improved of
-    them were kept.
+    stalled and #apx-soft.counters.soft_iteration_limit reached the limit. #apx-soft.fallback searches
+    ended outside the allowed child sizes and used an earlier plane.
   - Each iteration evaluates the objective once. That evaluation forms two weighted Grams and
     right-hand sides, solves twice for the models, makes one pass for the residuals and $R_k$,
     and solves twice more for the gap. The solves use LU on the CPU and Cholesky on the GPU. For
@@ -3234,13 +3233,12 @@ sums is off by more than a factor of two for #apx-soft.sum_form_off of them.
     trial terms of the nodes that cannot use them.
 ]
 
-#pitfall(title: [Stalled is not converged])[
-  When the recorded node stalled, its first-order decrease $h norm(g_t)$ was
-  #apx-soft-sci(apx-soft.last_step) and its margin #apx-soft-sci(apx-soft.last_margin), so the
-  decrease was far above the margin, and the node was not at a stationary point. Its first trial
-  moves the gate by a whole width, and after #apx-soft.halvings halvings the step was still too
-  long for the frozen objective to fall. So the soft search returns a plane that is better than
-  its starting plane, but not an optimum, and the hard refit decides whether the plane is kept.
+#pitfall(title: [Stopping does not certify an optimum])[
+  At the last step the estimated first-order decrease $h norm(g_t)$ was
+  #apx-soft-sci(apx-soft.last_step) and the margin was #apx-soft-sci(apx-soft.last_margin).
+  A search can run out of iterations with a substantial gradient. A stalled line search
+  can also exhaust its trials before finding a short enough step. In either case ART
+  returns the last feasible accepted plane, including the initial cut as a fallback.
 ]
 
 #takeaway[The soft search accepts a step only if the frozen objective passes two tests. First, it

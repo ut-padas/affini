@@ -116,8 +116,9 @@ names, and the docstring or comment where a name is defined gives its symbol. Pa
 | π | the locational code (the route from the root, one bit per cut, behind a leading place-holder bit 1) | `locational_code` | `core/clusters.py`, `art/routing.py` |
 | n = ⌈m p⌉, p, m | points per node, coefficients per output, the multiplier | `ARTPlan.n_target`, `ARTPlan.n_coefficients`, `sample_multiplier` | `art/plan.py`, `config.py` (`ARTSettings`) |
 | τ, g | hit-and-run steps, a step's direction | `walk_steps`; `g` | `config.py`, `art/sampling.py` (`HitAndRunSampler`) |
-| n_dir, n_bins | search directions; cuts per direction plus one | `n_directions`, `n_bins` | `config.py`, `art/plan.py` (`_direction_bank`, `_bins_search`) |
+| n_dir, n_bins | search directions and maximum bins per direction, capped by floor(n/p) | `n_directions`, `n_bins` | `config.py`, `art/plan.py` (`_direction_bank`, `_bins_search`) |
 | yᵢ, φᵢ | a node's values in units of the tolerance, its features | `SplitRows.Y`, `SplitRows.Phi` | `art/split_search.py` |
+| minimum child size | max of the point count and rounded-up fraction of the split rows, at least p for binned candidates | `min_side_points`, `min_side_fraction` | `art/plan.py` (`minimum_side`) |
 | SSE, J_h | the hard and soft split objectives | `hard_sse`, `soft_objective` | `art/split_search.py` |
 | h, δ, λ | gate width, weight floor, ridge | `T` (`soft_temperature` times the std of the scores), `delta` (`soft_weight_floor`), `SplitRows.lam` (0 unless `leaf_fit="tikhonov"`) | `art/plan.py` (`_soft_refine`), `art/split_search.py`, `config.py` |
 | W₋₁, W₁, B₋₁, B₁ | the children's soft weights and coefficients | `WL`, `WR`; `beta` | `art/split_search.py` |

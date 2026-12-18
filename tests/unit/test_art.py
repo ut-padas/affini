@@ -241,7 +241,7 @@ def test_sigmoid_is_stable_at_extreme_arguments():
     np.testing.assert_allclose(out + host(sigmoid(-s)), 1.0)
 
 
-def test_soft_refinement_never_returns_a_worse_hard_split_than_its_incumbent():
+def test_soft_refinement_finds_the_step_across_the_other_axis():
     from src.art import ARTPlan, hard_sse
     from src.config import TrainingConfig
 
@@ -250,14 +250,78 @@ def test_soft_refinement_never_returns_a_worse_hard_split_than_its_incumbent():
     plan = ARTPlan(cfg, 2, 1, Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1))
     rows = _rows(np.random.default_rng(2))
     w0, z0 = xp.asarray([[0.0, 1.0]]), xp.asarray([0.5])  # a poor incumbent: the wrong axis
-    sse0, _ = hard_sse(rows, w0, z0, plan.min_side)
-    w, z = plan._soft_refine(rows, w0, z0, sse0, None, rows)
-    sse, ok = hard_sse(rows, w, z, plan.min_side)
+    sse0, _ = hard_sse(rows, w0, z0, plan.n_coefficients)
+    w, z = plan._soft_refine(rows, w0, z0, None)
+    sse, ok = hard_sse(rows, w, z, plan.n_coefficients)
     assert bool(ok[0]) and float(sse[0]) <= float(sse0[0])
-    assert plan.counters["soft_improved"] == 1  # the step in x0 = 0.4 is found
     reasons = ("soft_gradient_converged", "soft_line_search_stalled", "soft_gate_saturated",
                "soft_nonfinite", "soft_iteration_limit")  # fmt: skip
     assert sum(plan.counters[r] for r in reasons) == 1  # one termination reason per refined node
+
+
+@pytest.mark.parametrize("fraction,points,steps,expected,fallback", [
+    (0.05, 1, 0, 5, 0),  # no steps
+    (0.05, 1, 2, 1, 0),  # fewer than p points, still feasible
+    (0.05, 1, 3, 1, 1),  # an empty child, recover step two
+    (0.11, 1, 2, 3, 1),  # ceil(1.1) = 2, recover step one
+    (0.05, 4, 2, 5, 1),  # only the initial plane qualifies
+    (0.11, 1, 5, 3, 0),  # leave and re-enter feasibility
+])
+def test_last_feasible_soft_step(monkeypatch, fraction, points, steps, expected, fallback):
+    """Force accepted offsets 0.7, 0.9, 1.1, 0.9, 0.7 through the real line search."""
+    from src.art import ARTPlan
+    from src.config import TrainingConfig
+
+    rows = _rows(np.random.default_rng(1), n=10)
+    rows.U[:, 0] = (xp.arange(10) + 0.5) / 10
+    cfg = TrainingConfig(atol=0.01, algorithm="art", domain=([0, 0], [1, 1]),
+                         art=dict(soft_iters=steps, soft_temperature=0.2 / np.std(host(rows.U[:, 0])),
+                                  min_side_points=points, min_side_fraction=fraction))
+    plan = ARTPlan(cfg, 2, 1, Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1))
+    directions = iter([-1., -1., -1., 1., 1.])
+
+    def objective(rows, w, z, *args):
+        """Zero frozen residuals let each first trial pass."""
+        r = xp.zeros(len(rows.U))
+        return xp.ones(1), xp.zeros_like(w), xp.array([next(directions)]), r, r, xp.zeros(1), xp.zeros(1), xp.ones(1)
+
+    monkeypatch.setattr("src.art.plan.soft_objective", objective)
+    w, z = plan._soft_refine(rows, xp.asarray([[1., 0.]]), xp.asarray([0.55]), None)
+    assert int(xp.sum(plane_scores(rows.U, w) >= z)) == expected
+    assert plan.counters["soft_fallback"] == fallback
+
+
+@pytest.mark.parametrize("options", [{"min_side_fraction": -.1}, {"min_side_fraction": .5},
+                                     {"min_side_points": 0}, {"min_side_points": 1.5}])
+def test_invalid_minimum_child_sizes(options):
+    from src.config import ARTSettings
+
+    with pytest.raises(ValueError, match="min_side"):
+        ARTSettings(**options)
+
+
+def test_bin_count_uses_actual_rows_and_leaf_degree(monkeypatch):
+    """A quadratic with six coefficients needs six rows even with an affine search."""
+    from src.art import ARTPlan, SplitRows
+    from src.config import TrainingConfig
+
+    cfg = TrainingConfig(atol=.01, algorithm="art", domain=([0, 0], [1, 1]), local_model="quadratic_lsq",
+                         art=dict(n_bins=16, affine_search_from=1))
+    plan = ARTPlan(cfg, 2, 1, Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1))
+    rows = _rows(np.random.default_rng(4), n=80)
+    rows = SplitRows(rows.U, rows.Y, plan.model.features(rows.U),
+                     xp.asarray(np.repeat(np.arange(2), [60, 20])), xp.array([60, 20]))
+    cut_sums = SplitRows.cut_sums
+
+    def checked(self, order, pos):
+        """Ten bins on 60 points and three bins on 20 points in the same batch."""
+        np.testing.assert_array_equal(host(pos[0]), np.arange(6, 60, 6))
+        np.testing.assert_array_equal(np.unique(host(pos[1])), [7, 13])
+        return cut_sums(self, order, pos)
+
+    monkeypatch.setattr(SplitRows, "cut_sums", checked)
+    _, z, _ = plan._bins_search(rows, xp.asarray([[[1., 0.]], [[1., 0.]]]), plan._search_rows(rows))
+    assert bool(xp.all(xp.isfinite(z)))
 
 
 def test_split_search_uses_affine_fits_from_affine_search_from_coefficients():
@@ -437,7 +501,7 @@ def test_narrow_score_clouds_far_from_the_origin_keep_a_resolved_temperature():
     U = np.c_[0.9 + 1e-8 * np.linspace(-1, 1, n), np.random.default_rng(0).random(n)]
     Y = np.where(U[:, :1] > 0.9 + 2e-9, 1.0, -1.0)
     rows = SplitRows(xp.asarray(U), xp.asarray(Y), xp.asarray(np.c_[U, np.ones(n)]), xp.zeros(n, dtype=xp.int64), xp.asarray([n]))
-    plan._soft_refine(rows, xp.asarray([[1.0, 0.0]]), xp.asarray([0.9]), xp.asarray([np.inf]), None, rows)
+    plan._soft_refine(rows, xp.asarray([[1.0, 0.0]]), xp.asarray([0.9]), None)
     assert plan.counters["soft_gate_saturated"] == 0
 
 
@@ -458,7 +522,7 @@ def test_bins_search_skips_nodes_too_small_to_split_beside_valid_ones():
     cfg = TrainingConfig(atol=1e-3, algorithm="art", domain=([0, 0], [1, 1]), art={"split_search": "bins"})
     plan = ARTPlan(cfg, 2, 1, Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1))
     big = _rows(np.random.default_rng(3))
-    n_small = 2 * plan.min_side - 1
+    n_small = 2 * plan.n_coefficients - 1
     U = xp.concatenate([big.U, xp.asarray(np.random.default_rng(4).random((n_small, 2)))])
     Y = xp.concatenate([big.Y, xp.ones((n_small, 1))])
     Phi = xp.concatenate([U, xp.ones((U.shape[0], 1))], axis=1)

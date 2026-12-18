@@ -85,8 +85,9 @@ class ARTSettings:
     leaf model's coefficients per output, ``d + 1`` for an affine leaf (``ARTPlan.n_coefficients``;
     the reference ART's ``n_node``, and its multiplier is 50). New
     points are uniform in a box or grid root and hit-and-run endpoints (``walk_steps``
-    steps from a random inherited point) elsewhere. A split must leave
-    ``p + min_side_margin`` points on each side.
+    steps from a random inherited point) elsewhere. Each side must inherit at least
+    ``max(min_side_points, ceil(min_side_fraction * n))`` of the n rows being split.
+    Binned initialization also requires p rows per side for the hard fits.
     """
 
     # "grid": num_initial_clusters cells over the domain; "voronoi": the Voronoi cells of
@@ -100,7 +101,8 @@ class ARTSettings:
     # Fresh points per node on which the deployed model is checked before acceptance; a
     # diagnostic, not a certificate (the global claim is AdaptiveSurrogate.audit). 0: none.
     validation_samples: int = 0
-    min_side_margin: int = 0
+    min_side_points: int = 1
+    min_side_fraction: float = 0.05
     walk_steps: int = 20  # hit-and-run steps per chain, tau in the companion
     # Chains whose endpoints still drift between the halfway and last step (standardized
     # mean difference > mixing_z) are continued, doubling, up to max_walk_steps (default
@@ -108,17 +110,16 @@ class ARTSettings:
     max_walk_steps: int | None = None
     mixing_z: float = 4.0
     # How a rejected node's plane is chosen: "gap" (the split strategy's direction,
-    # cut near the median), "bins" (the bins search: n_bins - 1 cuts along n_directions
-    # directions, n_dir in the companion, the n_screened best re-checked directly) or "soft"
-    # ("bins", then the consistent soft-oblique optimizer for soft_iters steps, kept only if
-    # its hard fit is better).
+    # cut near the median), "bins" (up to min(n_bins, n // p) bins along n_directions
+    # directions, the n_screened best cuts re-checked directly) or "soft" (start at
+    # the best binned cut and retain the last feasible accepted optimizer iterate).
     split_search: Literal["gap", "bins", "soft"] = "soft"
     n_bins: int = 16
     n_directions: int = 6
     n_screened: int = 3
     # From this many leaf coefficients p, the bins search ranks its cuts and the soft search
     # optimizes its plane with affine fits ([u, 1], d + 1 coefficients) instead of the leaf
-    # model's; the screened candidates and the soft result are still judged by the leaf model's
+    # model's; the screened binned candidates are still judged by the leaf model's
     # hard SSE. A quadratic leaf's p^3 work per fitted system becomes (d + 1)^3 (231 -> 21 at
     # d = 20). Below about 100 coefficients the saving is small and the trees can get worse (up
     # to several times the test error for quadratic leaves at d <= 5); at d = 20 the test error is
@@ -180,7 +181,9 @@ class ARTSettings:
             raise ValueError("soft_temperature must be > 0 and soft_weight_floor in [0, 0.5).")
         if not (isinstance(self.sample_multiplier, numbers.Real) and self.sample_multiplier > 0):
             raise ValueError(f"sample_multiplier must be > 0; got {self.sample_multiplier!r}.")
-        for name, low in (("validation_samples", 0), ("min_side_margin", 0), ("walk_steps", 1)):
+        if not isinstance(self.min_side_fraction, numbers.Real) or not 0 <= self.min_side_fraction < 0.5:
+            raise ValueError("min_side_fraction must be in [0, 0.5).")
+        for name, low in (("validation_samples", 0), ("min_side_points", 1), ("walk_steps", 1)):
             value = getattr(self, name)
             if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < low:
                 raise ValueError(f"{name} must be an integer >= {low}; got {value!r}.")

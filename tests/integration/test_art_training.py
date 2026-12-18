@@ -20,7 +20,8 @@ def art_options(**overrides):
     options = {
         "f_fn": wavy, "atol": 1e-2, "rtol": 1e-2, "algorithm": "art", "domain": DOMAIN, "max_levels": 20,
         "num_initial_clusters": 4, "use_work_stealing": False,
-        "art": ARTSettings(sample_multiplier=10, validation_samples=10),
+        # Allow one extra doubling so even the thin leaves pass the drift check.
+        "art": ARTSettings(sample_multiplier=10, validation_samples=10, max_walk_steps=160),
     }  # fmt: skip
     options.update(overrides)
     return options

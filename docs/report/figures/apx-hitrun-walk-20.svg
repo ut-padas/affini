@@ -4036,7 +4036,6 @@ L 75.994042 64.935095
 L 74.777908 66.757989 
 L 74.466853 66.903657 
 L 72.809346 67.931012 
-z
 " clip-path="url(#p6eaef61652)" style="fill: none; stroke: #ffffff; stroke-width: 0.4"/>
     <path d="M 70.840783 73.433809 
 L 69.318992 72.809346 
@@ -4585,7 +4584,7 @@ z
      <use xlink:href="#mf41d0080ad" x="94.902001" y="79.118207" style="fill: #d81b8a; fill-opacity: 0.6"/>
      <use xlink:href="#mf41d0080ad" x="98.491723" y="84.225744" style="fill: #d81b8a; fill-opacity: 0.6"/>
      <use xlink:href="#mf41d0080ad" x="100.810876" y="57.427956" style="fill: #d81b8a; fill-opacity: 0.6"/>
-     <use xlink:href="#mf41d0080ad" x="99.268879" y="29.607419" style="fill: #d81b8a; fill-opacity: 0.6"/>
+     <use xlink:href="#mf41d0080ad" x="99.268879" y="29.60742" style="fill: #d81b8a; fill-opacity: 0.6"/>
      <use xlink:href="#mf41d0080ad" x="86.767467" y="63.911534" style="fill: #d81b8a; fill-opacity: 0.6"/>
      <use xlink:href="#mf41d0080ad" x="99.610555" y="77.239569" style="fill: #d81b8a; fill-opacity: 0.6"/>
      <use xlink:href="#mf41d0080ad" x="102.334984" y="33.228237" style="fill: #d81b8a; fill-opacity: 0.6"/>

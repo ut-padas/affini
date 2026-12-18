@@ -141,7 +141,7 @@ class SplitRows:
         return spd_solve(G + lam * xp.eye(p), B)
 
 
-def hard_sse(rows: SplitRows, w: Array, z: Array, min_side: int) -> tuple[Array, Array]:
+def hard_sse(rows: SplitRows, w: Array, z: Array, min_side: int | Array) -> tuple[Array, Array]:
     """
     Direct residual sum of squares of the two hard children ``w^T u < z`` / ``>= z`` (the hard
     objective ``SSE(a, z)`` of the companion), each refit on its own rows (both Grams formed directly, no complementary
