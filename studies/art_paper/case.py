@@ -13,6 +13,10 @@ columns are the tree's errors on uniform test points. Both are pointwise
 relative errors |f - f_hat| / |f| (quantiles and maximum) and the relative L2 error
 ||f - f_hat|| / ||f||. A case that fails still writes its result, with the failure's class and the
 stage it reached; one that the system kills cannot, and the runner records it instead.
+
+Run it under an MPI launcher for a case with ranks > 1 (SURROGATE_MPI=on): every rank trains and
+records the training points of the nodes it builds, and rank 0 gathers them, predicts (the
+prediction is collective), measures and writes.
 """
 
 import argparse
@@ -81,8 +85,29 @@ class SystematicSample:
             self.kept = [np.concatenate(self.kept)[::2]]
             self.stride *= 2
 
-    def points(self) -> np.ndarray:
-        return np.concatenate(self.kept)
+    def points(self) -> np.ndarray | None:
+        return np.concatenate(self.kept) if self.kept else None
+
+
+def merge_samples(samples: list[SystematicSample]) -> SystematicSample:
+    """
+    One sample of several streams (the ranks'), each sampled at its own power-of-two stride: thinning each
+    to the largest stride keeps every stride-th point of every stream, so the merge stays systematic. With a
+    single stride of 1 it holds every point.
+    """
+    merged = SystematicSample(rows=sum(x.rows for x in samples))
+    merged.stride = max(x.stride for x in samples)
+    merged.seen = sum(x.seen for x in samples)
+    merged.kept = [x.points()[:: merged.stride // x.stride] for x in samples if x.kept]
+    return merged
+
+
+def gather_samples(sample: SystematicSample) -> SystematicSample | None:
+    """Every rank's sample merged on rank 0; None on the other ranks."""
+    from src.infra.backend import MPI
+
+    samples = MPI.COMM_WORLD.gather(sample, root=0)
+    return merge_samples(samples) if samples is not None else None
 
 
 @contextlib.contextmanager
@@ -133,48 +158,55 @@ def train(case: dict, f):
 
 
 def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
-    """Run ``case`` (Case.as_dict()) and write its result to ``out``; returns the result."""
-    from src import to_device
+    """Run ``case`` (Case.as_dict()) and write its result to ``out`` on rank 0; returns the result."""
+    from src import get_mpi_rank, get_mpi_size, to_device
+    from src.infra.backend import MPI
 
+    rank, size = get_mpi_rank(), get_mpi_size()
     t0 = time.perf_counter()
     result = {"schema": SCHEMA, "case": case, "status": "running", "stage": "setup", "failure": None}
     peak_device = 0.0
     try:
-        result["provenance"] = provenance()
+        result["provenance"] = provenance() if rank == 0 else None
         result["settings"] = {"art": spec.ART, "error_metric": spec.ERROR_METRIC, "local_model": spec.METHODS[case["method"]],
                               "max_levels": spec.MAX_LEVELS, "shifted_minimum": spec.SHIFTED_MINIMUM,
-                              "domain": spec.FUNCTIONS[case["function"]].domain}  # fmt: skip
+                              "domain": spec.FUNCTIONS[case["function"]].domain, "ranks": size}  # fmt: skip
         f = functions(case["function"])
         d = case["d"]
         result["stage"] = "training"
-        sample = SystematicSample()
+        # each rank holds at most its share of the rows, so the merged sample stays within TRAINING_SAMPLE_ROWS
+        sample = SystematicSample(rows=TRAINING_SAMPLE_ROWS // size)
         with recording_training_points(sample):
             surrogate, train_s = train(case, f)
         peak_device = device_peak_gib(peak_device)
         ps = surrogate.profiling_stats
+        sample = gather_samples(sample)
 
         result["stage"] = "prediction"
-        X_test = to_device(fixed_test_points(spec.TEST_SEED, case["function"], d, spec.FUNCTIONS[case["function"]].domain,
-                                             n_test or spec.TEST_POINTS_PER_D * d))  # fmt: skip
-        Y_test = f(X_test)
+        X_test = Y_test = X_train = None
+        if rank == 0:
+            X_test = to_device(fixed_test_points(spec.TEST_SEED, case["function"], d, spec.FUNCTIONS[case["function"]].domain,
+                                                 n_test or spec.TEST_POINTS_PER_D * d))  # fmt: skip
+            Y_test = f(X_test)
+            X_train = to_device(sample.points())
         t = time.perf_counter()
         pred, _ = surrogate.predict(query_points=X_test)
         predict_s = time.perf_counter() - t
-        X_train = to_device(sample.points())
         pred_train, _ = surrogate.predict(query_points=X_train)
         peak_device = device_peak_gib(peak_device)
 
-        result |= {
-            "queries": ps.get("total_f_evals"), "training_points": sample.seen, "leaves": int(surrogate.N_src),
-            "num_levels": ps.get("num_levels"), "converged": bool(surrogate.converged),
-            "train_s": train_s, "oracle_s": ps.get("time_oracle"), "predict_s": predict_s,
-            "us_per_query": 1e6 * predict_s / int(X_test.shape[0]),
-            "train": relative_errors(pred_train, f(X_train)) | {"sampled_every": sample.stride},
-            "test": relative_errors(pred, Y_test),
-            "art": art_leaves(surrogate, X_test), "counters": ps.get("art"),
-            "level_stats": json.loads(json.dumps(ps.get("level_stats", []), default=float)),
-            "effective_config": json.loads(json.dumps(ps.get("effective_config", {}), default=str)),
-        }  # fmt: skip
+        if rank == 0:
+            result |= {
+                "queries": ps.get("total_f_evals"), "training_points": sample.seen, "leaves": int(surrogate.N_src),
+                "num_levels": ps.get("num_levels"), "converged": bool(surrogate.converged),
+                "train_s": train_s, "oracle_s": ps.get("time_oracle"), "predict_s": predict_s,
+                "us_per_query": 1e6 * predict_s / int(X_test.shape[0]),
+                "train": relative_errors(pred_train, f(X_train)) | {"sampled_every": sample.stride},
+                "test": relative_errors(pred, Y_test),
+                "art": art_leaves(surrogate, X_test), "counters": ps.get("art"),
+                "level_stats": json.loads(json.dumps(ps.get("level_stats", []), default=float)),
+                "effective_config": json.loads(json.dumps(ps.get("effective_config", {}), default=str)),
+            }  # fmt: skip
         result["status"], result["stage"] = "done", "done"
     except Exception as err:  # every failure ends this case alone, with its class written down
         result["status"] = "failed"
@@ -183,8 +215,12 @@ def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
         with contextlib.suppress(Exception):
             peak_device = device_peak_gib(peak_device)
     result["wall_s"] = time.perf_counter() - t0
-    result["memory"] = {"host_peak_gib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, "device_peak_gib": peak_device}
-    write_json(out, result, default=jsonable)
+    host = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    # a rank that failed alone may leave the others waiting in a collective; the runner's time limit ends the case
+    hosts = MPI.COMM_WORLD.gather(host, root=0) if result["status"] == "done" else [host]
+    if rank == 0:
+        result["memory"] = {"host_peak_gib": sum(hosts), "host_peak_gib_per_rank": max(hosts), "device_peak_gib": peak_device}
+        write_json(out, result, default=jsonable)
     return result
 
 

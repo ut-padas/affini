@@ -19,7 +19,7 @@ in the dimension table (one block per tolerance, one row per d).
 | Start | one box root and no initial sample: the root queries its own n = ceil(10 p) points |
 | Depth | `max_levels=50` |
 | Test set | 10^4 d uniform points per (function, d), from `TEST_SEED`, the same for every tolerance and seed |
-| Machine | one CPU thread per case (`run.py`); a case stops after 3,000 s and is recorded as a timeout |
+| Machine | 16 MPI ranks per case (`spec.RANKS`), one CPU thread each, on the CPU; a case stops after 3,000 s and is recorded as a timeout |
 
 ## Reproduce
 
@@ -29,13 +29,16 @@ From the repository root:
 M=studies/art_paper/machines/vista-gg.toml          # or workstation.toml
 python -m studies.art_paper.run run --smoke --machine $M   # seconds: two small cases, into output-smoke
 python -m studies.art_paper.run plan --machine $M          # every case and its state
-bash studies/art_paper/machines/parallel.sh 24 $M          # every case at once, one shard each; then collect
+bash studies/art_paper/machines/parallel.sh 8 $M           # 8 cases at a time (8 x 16 ranks); then collect
 python -m studies.art_paper.run status --machine $M        # what is done, failed, skipped, left
 python -m studies.art_paper.collect                        # data files and tables
 ```
 
-On Vista, run `parallel.sh` on a held Grace-Grace node (`srun --jobid=<hold> --overlap -N1 -n1 -c 24 ...`), with
-`PY` pointing at the environment's Python. A run that stops leaves its finished cases in place: running the
+On Vista, run `parallel.sh` inside a step of a held Grace-Grace job, with `PY` pointing at the environment's Python;
+from a login node the step needs the partition, project and time limit
+(`srun --jobid=<hold> -p gg -A <project> -t <limit> --overlap -N1 -n1 -c 128 bash studies/art_paper/machines/parallel.sh 8 $M`),
+and each case's ranks start as further steps of the same job. With two held nodes, run 8 of 16 shards on each
+(`TOTAL=16 FIRST=0` on one, `TOTAL=16 FIRST=8` on the other). A run that stops leaves its finished cases in place: running the
 same command again continues with the rest.
 
 ## What it writes

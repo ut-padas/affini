@@ -1,8 +1,11 @@
-# A Vista Grace-Grace CPU node: every case on the CPU with one thread (run.py), several shards at once
-# through parallel.sh. A case stops after 3,000 s (case_timeout_h) and is recorded as a timeout.
+# A Vista Grace-Grace CPU node (144 cores): every case on the CPU, on spec.RANKS MPI ranks with one thread each
+# (run.py), several cases at once through parallel.sh. The runner runs inside a step of a held job (parallel.sh's
+# srun), and srun there starts each case's ranks as a further step; --cpu-bind=none lets cases started side by side
+# spread over the node's cores instead of piling onto the same ones. A case stops after 3,000 s (case_timeout_h)
+# and is recorded as a timeout.
 device = "cpu"
 distributed_device = "cpu"
-mpi_launcher = ["ibrun"]
-max_ranks = 1
+mpi_launcher = ["srun", "--overlap", "--mpi=pmix", "--cpu-bind=none", "-c", "1"]
+max_ranks = 144
 case_timeout_h = 0.8333333333333334
 results = "studies/art_paper/output"

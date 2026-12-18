@@ -7,7 +7,7 @@ minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1. The 5-D 
 tolerances are the convergence table; every case is in the dimension table, one column per tolerance.
 Training stops a node when every point passes |f - f_hat| / |f| < tol (pointwise, rtol only: f >= 1,
 so no floor is needed), and the tree starts from one box root with no initial sample, which queries
-its own n = ceil(m p) points.
+its own n = ceil(m p) points. Every case is built on RANKS MPI ranks with one CPU thread each.
 """
 
 import math
@@ -42,6 +42,11 @@ ERROR_METRIC = "pointwise"
 MAX_LEVELS = 50
 # ARTSettings fields the study sets; every other field keeps the library's default.
 ART = {"soft_temperature": 0.3, "soft_iters": 40, "sample_multiplier": 10, "min_side_fraction": 0.05, "min_side_points": 1}
+# MPI ranks per case, one CPU thread each; the engine's work stealing spreads the tree's nodes over them. The rank
+# count sets the build time, not the tree (the same queries and leaves on 1 to 64 ranks at d = 3 and 5). On a
+# loaded Grace node a 5-D case built 4.4x faster on 16 ranks than on one and no faster beyond, and a 10-D one
+# 2.2x faster on 16 than on 8.
+RANKS = 16
 
 
 @dataclass(frozen=True)
@@ -53,16 +58,15 @@ class Case:
     tol: float
     seed: int
     method: str = "art_quadratic"
+    ranks: int = RANKS
     experiments: tuple[str, ...] = field(default=(), compare=False)
 
-    # The runner's contract: one process per case, no MPI, no absolute tolerance.
-    ranks = 1
-    atol = None
+    atol = None  # the runner's contract: no absolute tolerance
 
     @property
     def key(self) -> str:
         """A file-name-safe identity from the settings alone (experiments excluded)."""
-        return f"{self.function}_d{self.d}_tol{self.tol:g}_{self.method}_s{self.seed}"
+        return f"{self.function}_d{self.d}_tol{self.tol:g}_{self.method}_s{self.seed}_r{self.ranks}"
 
     @property
     def series(self) -> tuple:

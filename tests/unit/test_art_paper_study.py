@@ -6,7 +6,7 @@ import json
 import numpy as np
 
 from studies.art_paper import collect, run, spec
-from studies.art_paper.case import SystematicSample, run_case
+from studies.art_paper.case import SystematicSample, merge_samples, run_case
 
 
 def test_the_specification_has_every_case_once_with_its_experiments():
@@ -27,6 +27,18 @@ def test_the_training_sample_keeps_every_stride_th_row_over_uneven_batches():
     assert sample.seen == 1000 and np.array_equal(sample.points()[:, 0], np.arange(0, 1000, sample.stride))
 
 
+def test_merged_rank_samples_keep_every_stride_th_row_of_every_rank():
+    streams = [np.arange(1000.0)[:, None], np.arange(5000.0, 5300.0)[:, None], np.empty((0, 1))]
+    samples = [SystematicSample(rows=60) for _ in streams]
+    for sample, rows in zip(samples, streams, strict=True):
+        if len(rows):
+            sample.add(rows)
+    merged = merge_samples(samples)
+    assert merged.stride == max(s.stride for s in samples) and merged.seen == 1300
+    expect = np.concatenate([rows[:: merged.stride, 0] for rows in streams if len(rows)])
+    assert np.array_equal(merged.points()[:, 0], expect)
+
+
 def test_a_case_trains_from_no_sample_and_its_training_points_pass_the_tolerance(tmp_path):
     case = spec.Case("rosenbrock", 2, 0.5, 0, experiments=("dimension",))
     r = run_case(case.as_dict(), tmp_path / "cases" / f"{case.key}.json", n_test=2000)
@@ -42,9 +54,11 @@ def test_a_case_trains_from_no_sample_and_its_training_points_pass_the_tolerance
     assert json.loads((tmp_path / "data" / "provenance.json").read_text())[0]["cases"] == 1
 
 
-def test_the_runner_launches_every_case_on_one_cpu_thread(tmp_path):
+def test_the_runner_launches_every_case_on_its_ranks_with_one_cpu_thread_each(tmp_path):
     case = spec.cases()[0]
-    machine = {"device": "gpu", "distributed_device": "cpu", "mpi_launcher": ["mpiexec"], "max_ranks": 1,
+    machine = {"device": "gpu", "distributed_device": "cpu", "mpi_launcher": ["mpiexec"], "max_ranks": 144,
                "case_timeout_h": 1.0, "host_memory_gib": 10.0}  # fmt: skip
     cmd, env = run.runner.command(run.STUDY, case, machine, tmp_path / "x.json")
     assert env["SURROGATE_DEVICE"] == "cpu" and env["OMP_NUM_THREADS"] == "1" and "studies.art_paper.case" in cmd
+    assert cmd[:3] == ["mpiexec", "-n", str(spec.RANKS)] and env["SURROGATE_MPI"] == "on"
+    assert case.key.endswith(f"_r{spec.RANKS}")
