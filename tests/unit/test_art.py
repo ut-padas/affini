@@ -749,3 +749,115 @@ def test_median_neighbour_distance_is_the_median_of_each_nodes_nearest_neighbour
         np.fill_diagonal(D, np.inf)
         expected.append(np.median(D.min(axis=1)))
     np.testing.assert_array_equal(median_neighbour_distance(rows), expected)
+
+
+def _anisotropic_rows(rng, U=None, k=4, c=400, d=3):
+    """Stretched nodes with a linear output and a crease ``|a^T u - 0.3|`` along the unit normal ``a``."""
+    from src.art import SplitRows
+
+    a = np.array([0.6, -0.48, 0.64])
+    a /= np.linalg.norm(a)
+    U = rng.random((k * c, d)) * np.array([1.0, 0.3, 0.6]) if U is None else U
+    Y = np.stack([U @ np.array([1.0, 2.0, 3.0]), np.abs(U @ a - 0.3)], axis=1)
+    Phi = np.concatenate([U, np.ones((k * c, 1))], axis=1)
+    rows = SplitRows(xp.asarray(U), xp.asarray(Y), xp.asarray(Phi), xp.asarray(np.repeat(np.arange(k), c)),
+                     xp.asarray(np.full(k, c)))  # fmt: skip
+    return rows, a
+
+
+def _whitened_plan(d=3, **art):
+    from src.art import ARTPlan
+    from src.config import TrainingConfig
+
+    cfg = TrainingConfig(atol=1e-3, algorithm="art", domain=([0] * d, [1] * d),
+                         art={"sample_multiplier": 10, "soft_coordinates": "whitened", "phd_direction": True,
+                              "soft_iters": 40, **art})  # fmt: skip
+    return ARTPlan(cfg, d, 2, Domain(np.zeros(d), np.ones(d)), Roots.build("box", d, 1))
+
+
+def test_whitened_soft_search_is_affine_invariant_and_its_cut_reproduces_the_whitened_partition():
+    """An affine map of the nodes rotates their whitened points, which the soft search does not see."""
+    rows, _ = _anisotropic_rows(np.random.default_rng(0))
+    plan = _whitened_plan()
+    frame = plan._node_frame(rows)
+    lab, U = host(rows.labels), host(rows.U)
+    for k in range(4):
+        v = host(frame.V)[lab == k]
+        np.testing.assert_allclose(v.mean(axis=0), 0, atol=1e-13)
+        np.testing.assert_allclose(np.cov(v.T, bias=True), np.eye(3), atol=1e-12)
+    w0, z0 = np.tile([[1.0, 0.0, 0.0]], (4, 1)), np.full(4, 0.2)
+    seen = {}
+    soft = plan._soft_refine
+
+    def recorded(r, w, z, progress):
+        seen["v"] = soft(r, w, z, progress)
+        return seen["v"]
+
+    plan._soft_refine = recorded
+    w, z = map(host, plan._whitened_soft_refine(rows, xp.asarray(w0), xp.asarray(z0), frame, None))
+    wv, zv = map(host, seen["v"])
+    right = np.sum(U * w[lab], axis=1) >= z[lab]
+    np.testing.assert_array_equal(right, np.sum(host(frame.V) * wv[lab], axis=1) >= zv[lab])
+    assert not np.allclose(w, w0)  # every node moved, so the cut is the mapped plane's
+
+    A, c = np.array([[2.0, 0.5, 0.0], [0.1, 1.0, 0.3], [0.0, -0.2, 0.7]]), np.array([0.3, -1.0, 2.0])
+    mapped, _ = _anisotropic_rows(None, U @ A.T + c)
+    mapped.Y = rows.Y  # the same outputs at the mapped points
+    w0m = np.linalg.solve(A.T, w0.T).T
+    norm = np.linalg.norm(w0m, axis=1)
+    z0m, w0m = (z0 + w0m @ c) / norm, w0m / norm[:, None]
+    other = _whitened_plan()
+    wm, zm = map(host, other._whitened_soft_refine(mapped, xp.asarray(w0m), xp.asarray(z0m),
+                                                   other._node_frame(mapped), None))  # fmt: skip
+    np.testing.assert_array_equal(np.sum(host(mapped.U) * wm[lab], axis=1) >= zm[lab], right)
+
+
+def test_whitened_soft_search_without_steps_keeps_the_bins_plane_exactly():
+    rows, _ = _anisotropic_rows(np.random.default_rng(1))
+    plan = _whitened_plan(soft_iters=0)
+    w0, z0 = xp.asarray(np.tile([[0.0, 1.0, 0.0]], (4, 1))), xp.asarray([0.1, 0.12, np.nan, 0.15])
+    w, z = plan._whitened_soft_refine(rows, w0, z0, plan._node_frame(rows), None)
+    np.testing.assert_array_equal(host(w), host(w0))
+    np.testing.assert_array_equal(host(z), host(z0))
+
+
+def test_phd_direction_is_the_crease_normal_of_the_curved_output_and_joins_the_bank():
+    """The linear output has no residual curvature, so the crease output's largest eigenvalue picks the direction."""
+    rows, a = _anisotropic_rows(np.random.default_rng(2))
+    plan = _whitened_plan()
+    frame = plan._node_frame(rows)
+    w = host(plan._phd_direction(rows, frame))
+    assert np.all(np.abs(w @ a) > 0.95)
+    # The same direction from a Cholesky whitening on the host: whitenings differ by a rotation.
+    U, Y, lab = host(rows.U), host(rows.Y)[:, 1], host(rows.labels)
+    for k in range(4):
+        u, y = U[lab == k], Y[lab == k]
+        du = u - u.mean(axis=0)
+        C = du.T @ du / len(u)
+        L = np.linalg.cholesky(C + 1e-14 * np.trace(C) * np.eye(3))
+        v = np.linalg.solve(L, du.T).T
+        yc = y - y.mean()
+        r = yc - v @ (v.T @ yc / len(u))
+        ev, E = np.linalg.eigh((v * r[:, None]).T @ v / len(u))
+        ref = np.linalg.solve(L.T, E[:, np.argmax(np.abs(ev))])
+        ref /= np.linalg.norm(ref)
+        np.testing.assert_allclose(w[k] * np.sign(w[k] @ ref), ref, rtol=1e-9, atol=1e-9)
+    keys = xp.arange(4, dtype=xp.uint64)
+    lead = xp.asarray(np.tile([[1.0, 0.0, 0.0]], (4, 1)))
+    eye = xp.asarray(np.tile(np.eye(3), (4, 1, 1)))
+    bank = plan._direction_bank(rows, lead, eye, eye, xp.ones(3), keys, frame)
+    assert bank.shape == (4, plan.settings.n_directions + 1, 3)
+    np.testing.assert_array_equal(host(bank[:, -1]), w)
+
+
+@pytest.mark.parametrize("options,message", [
+    ({"soft_coordinates": "rotated"}, "soft_coordinates"),
+    ({"soft_coordinates": "whitened", "split_search": "bins"}, "soft_coordinates"),
+    ({"phd_direction": "yes"}, "phd_direction"),
+    ({"phd_direction": True, "split_search": "gap"}, "phd_direction"),
+])
+def test_invalid_whitening_and_phd_settings(options, message):
+    from src.config import ARTSettings
+
+    with pytest.raises(ValueError, match=message):
+        ARTSettings(**options)

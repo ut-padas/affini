@@ -1,7 +1,9 @@
 """``ARTPlan``: one ART batch from fit and validation to accepted leaves and children."""
 
 import contextlib
+import copy
 import math
+from typing import NamedTuple
 
 import numpy as np
 
@@ -51,8 +53,26 @@ from src.numerics import (
     reduce_max_1d,
     reduce_sum_1d,
     repeats,
+    run_fused_mahalanobis_projection,
     sort_by_block_then_value,
 )
+
+
+class NodeFrame(NamedTuple):
+    """
+    Each node's mean and covariance eigendecomposition (``cov`` is the unnormalized
+    scatter, so ``evals`` are n times the covariance's), and, when a setting needs them, the
+    whitening ``white = E Lambda^-1/2`` (K, d, d), ``root = Lambda^1/2`` (K, d) and the whitened
+    points ``V = white^T (u - mean)`` (N, d), with ``Lambda`` the covariance's eigenvalues plus
+    ``1e-14`` of their sum, so a node that is numerically flat in a direction still has a finite frame.
+    """
+
+    mean: Array
+    evals: Array
+    evecs: Array
+    white: Array | None = None
+    root: Array | None = None
+    V: Array | None = None
 
 
 # --- The plan ------------------------------------------------------------------------
@@ -132,9 +152,12 @@ class ARTPlan:
         if self.settings.split_search != "gap":
             # Gathered feature and output blocks (one copy of each) for the batched Grams.
             search = 2 * (p + fd) + 4
-            nb, D = self.settings.n_bins, self.settings.n_directions
+            nb, D = self.settings.n_bins, self.settings.n_directions + self.settings.phd_direction
             per_node = 3 * (nb - 1) * (p * p + p * fd + 1) + 2 * D * (nb - 1)
             search += -(-per_node // max(1, int(self.work_sizes(np.zeros(1, np.int64))[0])))
+            # The whitened points, and the pHd matrix's weighted copy of them and residual.
+            whiten = self.settings.soft_coordinates == "whitened" or self.settings.phd_direction
+            search += d * whiten + (d + 2) * self.settings.phd_direction
         return 8 * (4 * d + 3 * fd + 2 * g + 2 * h * (d + 1) + 12 + search)
 
     @property
@@ -423,13 +446,17 @@ class ARTPlan:
             ok, _, z = gap_cuts(scores[order], data.labels, data.counts, self.minimum_side(data.counts)[data.labels])
             return lead, xp.where(ok, z, xp.nan)
         rows = self._split_rows(data, U)
-        bank = self._direction_bank(rows, lead, V, M, width, keys)
+        frame = self._node_frame(rows)
+        bank = self._direction_bank(rows, lead, V, M, width, keys, frame)
         search_rows = self._search_rows(rows)
         w, z, _ = self._bins_search(rows, bank, search_rows)
         if mode == "soft":
             if progress is not None:
                 progress()
-            w, z = self._soft_refine(search_rows, w, z, progress)
+            if self.settings.soft_coordinates == "whitened":
+                w, z = self._whitened_soft_refine(search_rows, w, z, frame, progress)
+            else:
+                w, z = self._soft_refine(search_rows, w, z, progress)
         return w, z
 
     def _metric_basis(self, data: SplitData, splitter) -> tuple[Array, Array]:
@@ -456,31 +483,82 @@ class ARTPlan:
             Phi = self.model.features(U)
         return SplitRows(U, Y, Phi, data.labels, data.counts, ridge=1e-8 if self.settings.leaf_fit == "tikhonov" else 0.0)
 
-    def _direction_bank(self, rows: SplitRows, lead, V, M, width, keys) -> Array:
+    def _node_frame(self, rows: SplitRows) -> NodeFrame:
+        """
+        Each node's ``NodeFrame``, its whitening only for ``soft_coordinates="whitened"`` or
+        ``phd_direction``. The whitening reuses the covariance's eigendecomposition, which the
+        direction bank needs anyway: any two whitenings differ by a rotation, and the soft search
+        and the pHd direction do not change under one.
+        """
+        mean = rows.reduce(rows.U) / rows.counts[:, None]
+        dU = rows.U - mean[rows.labels]
+        cov = rows.cross(dU, dU)
+        evals, evecs = xp.linalg.eigh(cov)
+        s = self.settings
+        if s.soft_coordinates != "whitened" and not s.phd_direction:
+            return NodeFrame(mean, evals, evecs)
+        n = rows.counts.astype(xp.float64)[:, None]
+        lam = xp.maximum(evals / n + 1e-14 * (xp.trace(cov, axis1=1, axis2=2)[:, None] / n), 1e-300)
+        root = xp.sqrt(lam)
+        white = xp.ascontiguousarray(evecs / root[:, None, :])
+        if IS_CUPY_BACKEND:
+            V = run_fused_mahalanobis_projection(dU, rows.labels, white)
+        else:  # one product per node of a count group, never the (N, d, d) array white[labels]
+            V = np.empty_like(dU)
+            for nodes, idx in rows.groups:
+                V[idx] = dU[idx] @ white[nodes]
+        return NodeFrame(mean, evals, evecs, white, root, V)
+
+    def _direction_bank(self, rows: SplitRows, lead, V, M, width, keys, frame: NodeFrame) -> Array:
         """
         (K, D, d) unit candidate normals in ``u``: the split strategy's leading direction,
         its next eigenvectors, the leading covariance direction of the points, and
-        node-keyed random directions to fill ``n_directions`` (``n_dir`` in the companion).
+        node-keyed random directions to fill ``n_directions`` (``n_dir`` in the companion);
+        with ``phd_direction``, one more, the residual pHd direction (``_phd_direction``).
         """
         D, d = self.settings.n_directions, self.d
         dirs = [lead]
         for j in range(2, min(d, 3) + 1):  # further metric eigenvectors span near-tied eigenspaces
             dirs.append(unit_rows(det_einsum("kij,kj->ki", M, V[:, :, -j]) * width))
-        mean = rows.reduce(rows.U) / rows.counts[:, None]
-        dU = rows.U - mean[rows.labels]
-        cov = rows.cross(dU, dU)
-        evals, evecs = xp.linalg.eigh(cov)
+        evals = frame.evals
         # Points on a lower-dimensional set (e.g. unmixed samples): the fit is then the
         # minimum-norm (lstsq) or ridge-regularized (tikhonov) one along the missing directions,
         # which is worth seeing in the counters.
         self.counters["rank_deficient"] += int(xp.sum(evals[:, 0] <= 1e-12 * xp.maximum(evals[:, -1], 1e-300)))
-        dirs.append(evecs[:, :, -1])
+        dirs.append(frame.evecs[:, :, -1])
         n_rand = max(0, D - len(dirs))
         if n_rand:
             r = counter_uniform(keys[:, None], PURPOSE_DIRECTION, xp.arange(2 * n_rand * d)[None, :])
             g = box_muller(r[:, : n_rand * d], r[:, n_rand * d :]).reshape(-1, n_rand, d)
             dirs.extend(unit_rows(g[:, i]) for i in range(n_rand))
-        return xp.stack(dirs[:D], axis=1)
+        dirs = dirs[:D]
+        if self.settings.phd_direction:
+            dirs.append(self._phd_direction(rows, frame))
+        return xp.stack(dirs, axis=1)
+
+    def _phd_direction(self, rows: SplitRows, frame: NodeFrame) -> Array:
+        """
+        (K, d) unit normals in ``u``: each node's residual principal Hessian direction, the
+        eigenvector of largest |eigenvalue| of ``H = (1/n) sum_i r_i v_i v_i^T`` over the
+        whitened points ``v``, ``r`` the residual of the node's affine fit, mapped back by
+        ``white``. In ``v`` the points have mean 0 and covariance I (up to the frame's floor),
+        so the fit's slope is the cross-moment ``(1/n) sum_i v_i y_i``. Several outputs (each
+        scaled by its tolerance) give one ``H`` each, and the largest |eigenvalue| among them
+        all picks the direction: summing them could cancel opposite curvatures.
+        """
+        K, d, fd = int(rows.counts.shape[0]), self.d, int(rows.Y.shape[1])
+        n = rows.counts.astype(xp.float64)
+        V, lab = frame.V, rows.labels
+        Yc = rows.Y - (rows.reduce(rows.Y) / n[:, None])[lab]
+        b = rows.cross(V, Yc) / n[:, None, None]  # (K, d, fd)
+        H = xp.empty((K, fd, d, d))
+        for j in range(fd):
+            r = Yc[:, j] - xp.sum(V * b[:, :, j][lab], axis=1)
+            H[:, j] = rows.cross(V * r[:, None], V) / n[:, None, None]
+        ev, E = xp.linalg.eigh(H.reshape(K * fd, d, d))
+        top = xp.argmax(xp.abs(ev.reshape(K, fd * d)), axis=1)
+        t = E.reshape(K, fd, d, d)[xp.arange(K), top // d, :, top % d]
+        return unit_rows(det_einsum("kij,kj->ki", frame.white, t))
 
     def _search_rows(self, rows: SplitRows) -> SplitRows:
         """
@@ -550,6 +628,31 @@ class ARTPlan:
             best_z = xp.where(better, z, best_z)
             best_sse = xp.minimum(sse, best_sse)
         return best_w, best_z, best_sse
+
+    def _whitened_soft_refine(self, rows: SplitRows, w0: Array, z0: Array, frame: NodeFrame,
+                              progress) -> tuple[Array, Array]:  # fmt: skip
+        """
+        ``_soft_refine`` on each node's whitened points ``v``, for ``soft_coordinates="whitened"``.
+        The start plane ``w0^T u = z0`` is ``wv^T v = z0 - w0^T mean`` with ``wv = white^-1 w0``,
+        and the found plane ``wv^T v = zv`` is ``(white wv)^T (u - mean) = zv``. Its cut in ``u`` is
+        the smallest ``u``-score among the points on the right in ``v``, so the predicate in ``u``
+        reproduces the partition the search judged; mapping ``zv`` alone could move a point that
+        lies on the plane. A node the search left unchanged keeps the bins search's plane exactly.
+        """
+        lab = rows.labels
+        wv = det_einsum("kij,kj->ki", frame.evecs.transpose(0, 2, 1), w0) * frame.root
+        norm = xp.sqrt(xp.sum(wv**2, axis=1))
+        wv0, zv0 = wv / norm[:, None], (z0 - xp.sum(w0 * frame.mean, axis=1)) / norm
+        white_rows = copy.copy(rows)  # shares the fit features, the sums' layout and the CPU blocks
+        white_rows.U = frame.V
+        wv1, zv1 = self._soft_refine(white_rows, wv0, zv0, progress)
+        kept = xp.all(wv1 == wv0, axis=1)
+        w = unit_rows(det_einsum("kij,kj->ki", frame.white, wv1))
+        right = plane_scores(frame.V, wv1[lab]) >= zv1[lab]
+        s = plane_scores(rows.U, w[lab])
+        z = -reduce_max_1d(xp.where(right, -s, -xp.inf), rows.starts)
+        z = xp.where(xp.isfinite(zv1) & xp.isfinite(z), z, xp.nan)
+        return xp.where(kept[:, None], w0, w), xp.where(kept, z0, z)
 
     def _soft_refine(self, rows: SplitRows, w0: Array, z0: Array, progress) -> tuple[Array, Array]:
         """

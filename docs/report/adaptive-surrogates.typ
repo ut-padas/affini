@@ -1353,6 +1353,15 @@ fit and the objective use the same weights, floor and ridge.
     the model the leaf will use.
   - `split_search="bins"` stops after the enumeration, and `"gap"` cuts along the
     Hessian-informed direction near the median without any search.
+  - Two optional settings, both off by default, change the search. With
+    `soft_coordinates="whitened"`, the soft search runs on each node's whitened points
+    $v = Lambda^(-1\/2) E^top (u - overline(u))$, where $E Lambda E^top$ is the node's covariance,
+    and the plane it finds is mapped back to $u$. The fits keep their features in $u$, which span
+    the same polynomials, so whitening changes only the path of the gradient descent, which it
+    preconditions. With `phd_direction=True`, the bins search gets one more candidate direction,
+    the eigenvector of largest $abs(lambda)$ of $1/n sum_i r_i v_i v_i^top$, where $r_i$ is the
+    residual of the node's affine fit. This is the residual principal Hessian direction (Li 1992;
+    Cook 1998), and it points across a fold or crease that an affine fit cannot see.
   - ART first divides each component of the values by that component's tolerance, which is
     the larger of $atol$ and $rtol$ times the node's largest $abs(f)$. For vector-valued $f$,
     each component is therefore weighted by how far it is from _its_ tolerance.

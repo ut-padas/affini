@@ -141,6 +141,19 @@ class ARTSettings:
     soft_temperature: float = 0.1
     soft_temperature_scale: Literal["std", "median_nn"] = "std"
     soft_weight_floor: float = 1e-8  # delta in W = delta + (1 - 2 delta) sigma
+    # The coordinates the soft search's gate moves in (split_search="soft" only). "raw": the normalized
+    # points u. "whitened": each node's centred, whitened points v = Lambda^-1/2 E^T (u - mean), with
+    # E Lambda E^T the node's covariance; the found plane is mapped back to u. The fits keep their u
+    # features (an affine change of coordinates spans the same polynomials) and the bins search is
+    # unaffected, but gradient descent on the plane is not invariant to the coordinates: whitening
+    # preconditions it, and makes the "std" gate width soft_temperature in every direction.
+    soft_coordinates: Literal["raw", "whitened"] = "raw"
+    # Add each node's residual principal Hessian direction (Li 1992, Cook 1998) to the bins search's
+    # n_directions candidates: the eigenvector of largest |eigenvalue| of (1/n) sum_i r_i v_i v_i^T,
+    # with v the whitened points and r the residual of the node's affine fit (over the outputs, the
+    # largest |eigenvalue| of any output's matrix). It finds a direction of curvature the affine fit
+    # misses, such as the normal of a crease.
+    phd_direction: bool = False
     # How every ART fit solves its least squares: "lstsq", as the reference ART does (no ridge;
     # Cholesky of the normal equations where their reciprocal condition is >= 1e-10, else QR
     # on the node's rows, then SVD; split-search fits without a ridge too), or "tikhonov",
@@ -164,9 +177,16 @@ class ARTSettings:
             ("split_search", ("gap", "bins", "soft")),
             ("leaf_fit", ("lstsq", "tikhonov")),
             ("soft_temperature_scale", ("std", "median_nn")),
+            ("soft_coordinates", ("raw", "whitened")),
         ):
             if getattr(self, name) not in choices:
                 raise ValueError(f"ARTSettings.{name} must be one of {choices}; got {getattr(self, name)!r}.")
+        if self.soft_coordinates == "whitened" and self.split_search != "soft":
+            raise ValueError("soft_coordinates='whitened' needs split_search='soft'.")
+        if not isinstance(self.phd_direction, bool):
+            raise ValueError(f"phd_direction must be a bool; got {self.phd_direction!r}.")
+        if self.phd_direction and self.split_search == "gap":
+            raise ValueError("phd_direction needs split_search='bins' or 'soft' (a direction bank).")
         if self.sampling == "convex_combination" and self.validation_samples:
             raise ValueError("validation_samples needs sampling='hit_and_run' (fresh points inside each node).")
         if self.affine_search_from is not None and (
