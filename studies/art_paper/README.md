@@ -43,6 +43,14 @@ and each case's ranks start as further steps of the same job. With two held node
 (`TOTAL=16 FIRST=0` on one, `TOTAL=16 FIRST=8` on the other). A run that stops leaves its finished cases in place: running the
 same command again continues with the rest.
 
+The 2-D partition figure (each function's leaves under the plain and the whitened + pHd soft search, with the
+kink and the spherical piecewise function beside the study's functions) takes seconds on one CPU process:
+
+```bash
+SURROGATE_DEVICE=cpu SURROGATE_MPI=off python -m studies.art_paper.partitions plot   # output/figures/partitions_2d.png
+python -m studies.art_paper.partitions sweep [function ...]                        # leaves per tolerance, to choose them
+```
+
 ## What it writes
 
 Under `studies/art_paper/output/` (git-ignored; the profile's `results`):
@@ -53,6 +61,7 @@ Under `studies/art_paper/output/` (git-ignored; the profile's `results`):
 | `logs/<case>.log` | the case's output |
 | `data/cases.csv`, `data/levels.csv` | one row per case, per level |
 | `data/provenance.json` | the commits and machines behind the data |
+| `figures/partitions_2d.png` | the 2-D partition figure (`partitions.py`) |
 | `data/tables/*.csv`, `*.tex`, `tables.json` | the tables: median over seeds with min, max and seed count; the `.tex` files are rows in the draft's Experiment 2 layout (queries, construction time, training q95 and relative L2, test time, test q95 and relative L2) in `\artscientific` |
 
 The training errors are measured at the tree's training points: every point ART's sampler drew (each

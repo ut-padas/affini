@@ -1,0 +1,10 @@
+# A Vista Grace-Hopper node (one GH200: 72 Grace cores and an H200) for Experiment 2's device cases: one process
+# each on the card, one case at a time, with Experiment 2's 3,000 s limit per case. Run it inside a step of a held job:
+#   srun --jobid=<id> --overlap -N 1 -n 1 -c 4 .venv/bin/python -m studies.art_paper.run run \
+#        --machine studies/art_paper/machines/vista-gh-exp2.toml --experiments device
+device = "gpu"
+distributed_device = "cpu"
+mpi_launcher = ["srun", "--overlap", "--mpi=pmix", "--cpu-bind=none", "-c", "1"]
+max_ranks = 72
+case_timeout_h = 0.8333333333333334
+results = "studies/art_paper/output"

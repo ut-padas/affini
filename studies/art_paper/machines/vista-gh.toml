@@ -1,0 +1,12 @@
+# A Vista Grace-Hopper node (one GH200: 72 Grace cores and an H200): Experiment 3's cases on the GPU, one process
+# each, one case at a time so their times are the card's alone (run.py). Run it inside a step of a held job, e.g.
+#   srun --jobid=<id> --overlap -N 1 -n 1 -c 4 .venv/bin/python -m studies.art_paper.run run \
+#        --machine studies/art_paper/machines/vista-gh.toml --experiments structure
+# A case stops after 150 s (case_timeout_h) and is recorded as a timeout; the runner then skips the tighter
+# tolerances of its series.
+device = "gpu"
+distributed_device = "cpu"
+mpi_launcher = ["srun", "--overlap", "--mpi=pmix", "--cpu-bind=none", "-c", "1"]
+max_ranks = 72
+case_timeout_h = 0.041666666666666664
+results = "studies/art_paper/output"

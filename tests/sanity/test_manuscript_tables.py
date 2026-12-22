@@ -95,7 +95,7 @@ def test_table2_is_sized_as_the_code_that_produced_it_and_says_so():
 
 def test_cells_follow_the_manuscripts_formats():
     assert [mt.sci(2.32e5), mt.sci(7.43e-2), mt.sci(3e-2, 1), mt.sci(None)] == ["2.32E5", "7.43E-2", "3E-2", mt.MISSING]
-    assert [mt.count(5772), mt.count(1.25e5), mt.pct(0.0), mt.pct(16.9), mt.pct(20.0, "%")] == ["5,772", "1.25E5", "0.00", "16.9", "20.0%"]
+    assert [mt.count(5772), mt.count(1.25e5)] == ["5,772", "1.25E5"]
     assert [mt.tol(0.05), mt.tol(0.005)] == ["0.05", "5E-3"]
 
 

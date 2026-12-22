@@ -62,7 +62,119 @@ def functions(name: str):
         from src.problems import gaussian_mixture
 
         return gaussian_mixture
+    shift = spec.SHIFTED_MINIMUM - spec.FUNCTIONS[name].minimum
+    if name == "wave":
+        from src.problems.wave import wave
+
+        return lambda X: wave(X) + shift
+    if name == "crease":
+        return lambda X: crease(X) + shift
+    if name == "near_ridge":
+        return lambda X: near_ridge(X) + shift
+    if name == "gaussian_ridge":
+        return gaussian_ridge
+    if name == "curved_ridge":
+        return lambda X: curved_ridge(X) + shift
     raise ValueError(f"unknown function {name!r}")
+
+
+def crease_planes(d: int) -> np.ndarray:
+    """The crease function's W (2, d), orthonormal rows, fixed per d (never drawn from a run's seed)."""
+    return np.linalg.qr(np.random.default_rng(0).normal(size=(d, 2)))[0].T
+
+
+def crease(X, eps: float = spec.CREASE_WIDTH):
+    """1/2 sum_k s((W x)_k), s(t) = sqrt(t^2 + eps^2) - eps: smooth, creased along (W x)_k = 0; eps = 0 is the kink 1/2 sum_k |(W x)_k|."""
+    from array_api_compat import array_namespace
+
+    xp = array_namespace(X)
+    G = X @ xp.asarray(crease_planes(X.shape[1]).T)
+    return 0.5 * xp.sum(xp.sqrt(G * G + eps * eps) - eps, axis=1)[:, None]
+
+
+def gaussian_ridge_planes(d: int) -> np.ndarray:
+    """The Gaussian ridge's W (min(GAUSSIAN_RIDGE_K, d), d), orthonormal rows, fixed per d."""
+    return np.linalg.qr(np.random.default_rng(0).normal(size=(d, min(spec.GAUSSIAN_RIDGE_K, d))))[0].T
+
+
+def wave_frame(d: int) -> np.ndarray:
+    """The wave's direction q and a unit r orthogonal to it, as rows (2, d); r is fixed per d (never drawn from a run's seed)."""
+    from src.problems.wave import get_random_direction
+
+    q = get_random_direction(d, np.float64)
+    r = np.random.default_rng(1).normal(size=d)
+    r -= (r @ q) * q
+    return np.stack([q, r / np.linalg.norm(r)])
+
+
+def near_ridge(X):
+    """The wave cos(2 q^T x) + 1.5 plus NEAR_RIDGE_DELTA * 3 |(I - q q^T) x|^2 / (d - 1), whose mean over [-1, 1]^d is the delta."""
+    from array_api_compat import array_namespace
+
+    from src.problems.wave import wave
+
+    xp = array_namespace(X)
+    d = X.shape[1]
+    q = xp.asarray(wave_frame(d)[0])
+    off = X - (X @ q)[:, None] * q[None, :]
+    return wave(X) + spec.NEAR_RIDGE_DELTA * 3.0 / (d - 1) * xp.sum(off * off, axis=1)[:, None]
+
+
+def gaussian_ridge(X):
+    """1 + exp(-|W x|^2) for the orthonormal rows W of gaussian_ridge_planes: a ridge with min(4, d) active coordinates."""
+    from array_api_compat import array_namespace
+
+    xp = array_namespace(X)
+    G = X @ xp.asarray(gaussian_ridge_planes(X.shape[1]).T)
+    return 1.0 + xp.exp(-xp.sum(G * G, axis=1))[:, None]
+
+
+def curved_ridge(X):
+    """cos(2 t) + 1.5 with t = q^T x + CURVED_RIDGE_C (r^T x)^2: locally a ridge along q + 2 c (r^T x) r, globally in span(q, r)."""
+    from array_api_compat import array_namespace
+
+    xp = array_namespace(X)
+    G = X @ xp.asarray(wave_frame(X.shape[1]).T)
+    t = G[:, 0] + spec.CURVED_RIDGE_C * G[:, 1] ** 2
+    return (xp.cos(2.0 * t) + 1.5)[:, None]
+
+
+def active_basis(name: str, d: int) -> np.ndarray | None:
+    """
+    Orthonormal rows spanning the function's active subspace, or None where it has no proper one. The near-ridge's
+    is q, which carries all but its small off-ridge term; the curved ridge's is span(q, r), where its local
+    direction turns.
+    """
+    if name in ("wave", "near_ridge"):
+        return wave_frame(d)[:1]
+    if name == "crease":
+        return crease_planes(d)
+    if name == "gaussian_ridge":
+        return gaussian_ridge_planes(d)
+    if name == "curved_ridge":
+        return wave_frame(d)
+    return None
+
+
+def subspace_recovery(surrogate, name: str, d: int) -> dict | None:
+    """
+    How closely the tree's split normals lie in the active subspace: the angle between each normal ``a`` and
+    the subspace, arccos |B a| for orthonormal rows B, in degrees. The normals are stored in the normalized
+    coordinates u, which on a cube domain differ from x by one scale, so the angles are those in x.
+    """
+    from src import to_host
+
+    B = active_basis(name, d)
+    if B is None or surrogate.routing is None:
+        return None
+    normals = np.asarray(to_host(surrogate.routing.normal))
+    normals = normals[np.linalg.norm(normals, axis=1) > 0]
+    if normals.shape[0] == 0:
+        return {"splits": 0}
+    cos = np.clip(np.linalg.norm(normals @ B.T, axis=1) / np.linalg.norm(normals, axis=1), 0.0, 1.0)
+    angle = np.degrees(np.arccos(cos))
+    return {"splits": int(angle.size), "k": int(B.shape[0]), "median_deg": float(np.median(angle)),
+            "q90_deg": float(np.quantile(angle, 0.9)), "within_10deg": float(np.mean(angle <= 10.0))}  # fmt: skip
 
 
 class SystematicSample:
@@ -174,9 +286,10 @@ def train(case: dict, f):
     from src.surrogate import AdaptiveSurrogate
 
     d, (lo, hi) = case["d"], spec.FUNCTIONS[case["function"]].domain
+    local_model, overrides = spec.METHODS[case["method"]]
     config = TrainingConfig(algorithm="art", rtol=case["tol"], error_metric=spec.ERROR_METRIC,
-                            local_model=spec.METHODS[case["method"]], domain=((lo,) * d, (hi,) * d),
-                            max_levels=spec.MAX_LEVELS, seed=case["seed"], art=ARTSettings(**spec.ART))  # fmt: skip
+                            local_model=local_model, domain=((lo,) * d, (hi,) * d),
+                            max_levels=spec.MAX_LEVELS, seed=case["seed"], art=ARTSettings(**spec.ART, **overrides))  # fmt: skip
     surrogate = AdaptiveSurrogate()
     t = time.perf_counter()
     surrogate.train(np.empty((0, d)), config, Evaluator(f_fn=f))
@@ -194,7 +307,8 @@ def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
     peak_device = 0.0
     try:
         result["provenance"] = provenance() if rank == 0 else None
-        result["settings"] = {"art": spec.ART, "error_metric": spec.ERROR_METRIC, "local_model": spec.METHODS[case["method"]],
+        local_model, overrides = spec.METHODS[case["method"]]
+        result["settings"] = {"art": spec.ART | overrides, "error_metric": spec.ERROR_METRIC, "local_model": local_model,
                               "max_levels": spec.MAX_LEVELS, "shifted_minimum": spec.SHIFTED_MINIMUM,
                               "domain": spec.FUNCTIONS[case["function"]].domain, "ranks": size}  # fmt: skip
         f = functions(case["function"])
@@ -230,6 +344,7 @@ def run_case(case: dict, out: Path, n_test: int | None = None) -> dict:
                 "train": relative_errors(pred_train, f(X_train)) | {"sampled_every": sample.stride},
                 "test": relative_errors(pred, Y_test),
                 "art": art_leaves(surrogate, X_test), "counters": ps.get("art"),
+                "subspace": subspace_recovery(surrogate, case["function"], d),
                 "level_stats": json.loads(json.dumps(ps.get("level_stats", []), default=float)),
                 "effective_config": json.loads(json.dumps(ps.get("effective_config", {}), default=str)),
             }  # fmt: skip

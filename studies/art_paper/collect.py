@@ -24,7 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from studies.art_paper import tables  # noqa: E402
+from studies.art_paper import spec, tables  # noqa: E402
 from studies.common.tables import write_csv  # noqa: E402
 
 CASE_FIELDS = ("key", "method", "function", "d", "tol", "seed")
@@ -33,12 +33,14 @@ RUN_FIELDS = ("queries", "training_points", "leaves", "num_levels", "converged",
 
 
 def rows(results: Path) -> tuple[list[dict], list[dict], list[dict]]:
-    """(cases, levels, provenances) from every result file."""
+    """(cases, levels, provenances) from every result file; a case's experiments are the specification's, so a
+    run that a later experiment shares (spec.cases merges it) counts for both."""
+    experiments = {c.key: c.experiments for c in spec.cases()}
     cases, levels, provs = [], [], []
     for path in sorted((results / "cases").glob("*.json")):
         r = json.loads(path.read_text())
         c = r["case"]
-        row = {k: c.get(k) for k in CASE_FIELDS} | {"experiments": " ".join(c.get("experiments", ())), "status": r["status"]}
+        row = {k: c.get(k) for k in CASE_FIELDS} | {"experiments": " ".join(experiments.get(c["key"], c.get("experiments", ()))), "status": r["status"]}
         fail = r.get("failure") or {}
         row |= {"stage": r.get("stage"), "failure": fail.get("class"), "reason": r.get("reason") or fail.get("message")}
         row |= {k: r.get(k) for k in RUN_FIELDS}

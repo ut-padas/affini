@@ -25,8 +25,8 @@ def test_the_specification_has_every_experiment_once_per_setting():
     afinni = [c for c in cases if c.method == "afinni"]
     count = {e: sum(e in c.experiments for c in afinni) for e in
              ("convergence", "dimension", "absolute", "gradient", "progression", "distributed", "iterative")}  # fmt: skip
-    # 4 functions x 3 d + Lorenz-96 at d = 5, 5 tolerances, 2 modes, 5 seeds; Lorenz-96 at 5 d; ...
-    assert count == {"convergence": 650, "dimension": 25, "absolute": 20, "gradient": 25, "progression": 1,
+    # 5 functions x 3 d + Lorenz-96 at d = 5, 5 tolerances, 2 modes, 5 seeds; Lorenz-96 at 5 d; ...
+    assert count == {"convergence": 800, "dimension": 25, "absolute": 20, "gradient": 25, "progression": 1,
                      "distributed": 96, "iterative": 20}  # fmt: skip
     shared = next(c for c in cases if c.key == "lorenz96_d5_tol0.1_hessian_s0")
     assert set(shared.experiments) == {"convergence", "dimension"}  # one run serves both
@@ -34,7 +34,7 @@ def test_the_specification_has_every_experiment_once_per_setting():
         art = [c for c in cases if c.method == method]
         twins = {c.key.replace(method, "hessian") for c in art}
         assert twins == {c.key for c in afinni if c.mode == "hessian" and set(c.experiments) & {"convergence", "dimension", "absolute"}}
-        assert len(art) == 365 and all(set(c.experiments) <= {"convergence", "dimension", "absolute"} for c in art)
+        assert len(art) == 440 and all(set(c.experiments) <= {"convergence", "dimension", "absolute"} for c in art)
     assert [spec.sizes(d)[1:] for d in (2, 5, 10, 20, 40, 80)] == [(42, 169), (92, 371), (250, 1378), (26, 19004),
                                                                      (16, 31250), (16, 31250)]  # fmt: skip
     absolute = sorted({(c.atol, c.n0) for c in cases if "absolute" in c.experiments}, reverse=True)
