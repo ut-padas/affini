@@ -1358,10 +1358,16 @@ fit and the objective use the same weights, floor and ridge.
     $v = Lambda^(-1\/2) E^top (u - overline(u))$, where $E Lambda E^top$ is the node's covariance,
     and the plane it finds is mapped back to $u$. The fits keep their features in $u$, which span
     the same polynomials, so whitening changes only the path of the gradient descent, which it
-    preconditions. With `phd_direction=True`, the bins search gets one more candidate direction,
-    the eigenvector of largest $abs(lambda)$ of $1/n sum_i r_i v_i v_i^top$, where $r_i$ is the
-    residual of the node's affine fit. This is the residual principal Hessian direction (Li 1992;
-    Cook 1998), and it points across a fold or crease that an affine fit cannot see.
+    preconditions. With `moment_directions=True`, the bins search gets two more candidate
+    directions from the node's affine fit on $v$. The first is the eigenvector of largest
+    $abs(lambda)$ of $1/n sum_i r_i v_i v_i^top$, where $r_i$ is the fit's residual: the residual
+    principal Hessian direction (Li 1992; Cook 1998), which points across a fold or crease that an
+    affine fit cannot see. The second is the fit's slope mapped back to $u$,
+    $C^(-1) "cov"(u, f)$ with $C$ the node's covariance, which is the average gradient of $f$ over the
+    node. The metric's eigenvectors and the pHd direction measure how $f$ bends, and where a curved
+    ridge inflects it bends no more along its profile than a weak bowl does across it, so none of
+    them points along the profile; the slope is largest there, and it gives the search the cut
+    that follows the ridge.
   - ART first divides each component of the values by that component's tolerance, which is
     the larger of $atol$ and $rtol$ times the node's largest $abs(f)$. For vector-valued $f$,
     each component is therefore weighted by how far it is from _its_ tolerance.

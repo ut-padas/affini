@@ -199,13 +199,13 @@ def test_art_settings_validation():
 
 
 @pytest.mark.parametrize("search,extra", [
-    ("gap", {}), ("bins", {}), ("soft", {}), ("bins", {"phd_direction": True}),
-    ("soft", {"soft_coordinates": "whitened", "phd_direction": True}),
+    ("gap", {}), ("bins", {}), ("soft", {}), ("bins", {"moment_directions": True}),
+    ("soft", {"soft_coordinates": "whitened", "moment_directions": True}),
 ])
 def test_every_split_search_builds_a_valid_batch_independent_tree(points, search, extra):
     """
-    The gap, bins and soft split searches, with and without the whitened soft search and the pHd
-    direction, all produce routable trees, unchanged by the batch size.
+    The gap, bins and soft split searches, with and without the whitened soft search and the moment
+    directions, all produce routable trees, unchanged by the batch size.
     """
     options = art_options(art=ARTSettings(sample_multiplier=10, split_search=search, soft_iters=5, **extra), max_levels=8)
     big, small = train_surrogate(points, **options), train_surrogate(points, batch_size=97, **options)

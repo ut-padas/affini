@@ -6,20 +6,21 @@ Experiment 2 (convergence): ART with quadratic leaves and no kernel, on Rosenbro
 minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1, and on src.problems' rotated
 Gaussian mixture on [-1, 1]^d at tolerances 0.5, 0.2, 0.1, 0.05. The 5-D cases at each function's
 tolerances are the convergence table; every case is in the dimension table, one column per tolerance.
-The same grid runs again with the whitened soft search and the pHd direction (DEVICE_METHODS, tagged
+The same grid runs again with the whitened soft search and the moment directions (DEVICE_METHODS, tagged
 "device") on one process on the machine's device, so a GPU node builds it.
 
 Experiment 3 (structure): the same ART on functions with a known active subspace, embedded in [-1, 1]^d
 by a fixed random rotation, so d grows at fixed k: src.problems' wave (k = 1) and the two-crease
 function 1/2 sum_k s((W x)_k), s(t) = sqrt(t^2 + 0.2^2) - 0.2 (k = 2), with the Gaussian mixture
 (approximately low-dimensional) and Rosenbrock (k = d) as references. Each runs in four arms: the soft
-search in raw or whitened coordinates, with or without the residual pHd direction (METHODS), on one
-process on the machine's device, so a GPU node measures it. Three more functions probe what a leaf
-fitted in fewer coordinates could get wrong, in the raw and the whitened-with-pHd arms only: the wave
+search in raw or whitened coordinates, with or without the moment directions, the residual pHd direction
+and the affine slope (METHODS: the arms named phd and both), on one process on the machine's device, so
+a GPU node measures it. Three more functions probe what a leaf
+fitted in fewer coordinates could get wrong, in the raw and the whitened-with-moments arms only: the wave
 plus a small quadratic off the ridge (a near-ridge), a Gaussian in k = 4 coordinates W x, and a curved
 ridge whose active direction turns across the box (case.py has their formulas). Every function except Rosenbrock
-also runs at d = 50 and 64 (the Gaussian mixture from d = 32), and Rosenbrock at d = 16, in the whitened-with-pHd arm
-only (STRUCTURE_HIGH_D).
+also runs at d = 50 and 64 (the Gaussian mixture from d = 32), and Rosenbrock at d = 16, in the whitened-with-moments
+arm only (STRUCTURE_HIGH_D).
 
 Training stops a node when every point passes |f - f_hat| / |f| < tol (pointwise, rtol only: f >= 1,
 so no floor is needed), and the tree starts from one box root with no initial sample, which queries
@@ -73,7 +74,7 @@ STRUCTURE = {
     "gaussian_ridge": ((8, 16, 32), (0.02, 0.01), TWO_ARMS),
     "curved_ridge": ((8, 16, 32), (0.01, 0.003), TWO_ARMS),
 }
-# Experiment 3 beyond each function's STRUCTURE dimensions, in the whitened arm with pHd only, at its STRUCTURE
+# Experiment 3 beyond each function's STRUCTURE dimensions, in the whitened arm with the moment directions only, at its STRUCTURE
 # tolerances: the raw arm already runs out of time at d = 16 or 32 on these functions, so it is not run here.
 STRUCTURE_HIGH_D = {"wave": (50, 64), "crease": (50, 64), "gaussian_mixture": (32, 50, 64), "near_ridge": (50, 64),
                     "gaussian_ridge": (50, 64), "curved_ridge": (50, 64), "rosenbrock": (16,)}  # fmt: skip
@@ -98,8 +99,8 @@ TEST_SEED = 20_261_218
 METHODS = {
     "art_quadratic": ("quadratic_lsq", {}),
     "art_quadratic_whitened": ("quadratic_lsq", {"soft_coordinates": "whitened"}),
-    "art_quadratic_phd": ("quadratic_lsq", {"phd_direction": True}),
-    "art_quadratic_both": ("quadratic_lsq", {"soft_coordinates": "whitened", "phd_direction": True}),
+    "art_quadratic_phd": ("quadratic_lsq", {"moment_directions": True}),
+    "art_quadratic_both": ("quadratic_lsq", {"soft_coordinates": "whitened", "moment_directions": True}),
 }
 ERROR_METRIC = "pointwise"
 MAX_LEVELS = 50

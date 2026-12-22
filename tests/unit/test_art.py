@@ -770,7 +770,7 @@ def _whitened_plan(d=3, **art):
     from src.config import TrainingConfig
 
     cfg = TrainingConfig(atol=1e-3, algorithm="art", domain=([0] * d, [1] * d),
-                         art={"sample_multiplier": 10, "soft_coordinates": "whitened", "phd_direction": True,
+                         art={"sample_multiplier": 10, "soft_coordinates": "whitened", "moment_directions": True,
                               "soft_iters": 40, **art})  # fmt: skip
     return ARTPlan(cfg, d, 2, Domain(np.zeros(d), np.ones(d)), Roots.build("box", d, 1))
 
@@ -821,12 +821,12 @@ def test_whitened_soft_search_without_steps_keeps_the_bins_plane_exactly():
     np.testing.assert_array_equal(host(z), host(z0))
 
 
-def test_phd_direction_is_the_crease_normal_of_the_curved_output_and_joins_the_bank():
+def test_phd_moment_direction_is_the_crease_normal_of_the_curved_output():
     """The linear output has no residual curvature, so the crease output's largest eigenvalue picks the direction."""
     rows, a = _anisotropic_rows(np.random.default_rng(2))
     plan = _whitened_plan()
     frame = plan._node_frame(rows)
-    w = host(plan._phd_direction(rows, frame))
+    w = host(plan._moment_directions(rows, frame)[0])
     assert np.all(np.abs(w @ a) > 0.95)
     # The same direction from a Cholesky whitening on the host: whitenings differ by a rotation.
     U, Y, lab = host(rows.U), host(rows.Y)[:, 1], host(rows.labels)
@@ -842,21 +842,59 @@ def test_phd_direction_is_the_crease_normal_of_the_curved_output_and_joins_the_b
         ref = np.linalg.solve(L.T, E[:, np.argmax(np.abs(ev))])
         ref /= np.linalg.norm(ref)
         np.testing.assert_allclose(w[k] * np.sign(w[k] @ ref), ref, rtol=1e-9, atol=1e-9)
-    keys = xp.arange(4, dtype=xp.uint64)
-    lead = xp.asarray(np.tile([[1.0, 0.0, 0.0]], (4, 1)))
-    eye = xp.asarray(np.tile(np.eye(3), (4, 1, 1)))
+
+
+def test_slope_moment_direction_is_the_affine_fit_gradient_of_the_steepest_output_and_both_join_the_bank():
+    """
+    The slope is the least-squares gradient in u of the output whose fit explains the most variance,
+    here a steep linear output beside a gentle slope under a bowl, on anisotropic points.
+    """
+    rng = np.random.default_rng(3)
+    k, c, g = 4, 400, np.array([0.3, -1.0, 0.5])
+    U = rng.random((k * c, 3)) * np.array([1.0, 0.3, 0.6])
+    Y = np.stack([0.05 * (U @ g) + np.sum((U - 0.4) ** 2, axis=1), 3.0 * (U @ np.array([1.0, 2.0, -1.0]))], axis=1)
+    Phi = np.concatenate([U, np.ones((k * c, 1))], axis=1)
+    rows = _rows_with_outputs(_anisotropic_rows(None, U)[0], Y)
+    plan = _whitened_plan()
+    frame = plan._node_frame(rows)
+    phd, slope = map(host, plan._moment_directions(rows, frame))
+    for j in range(k):
+        sl = slice(j * c, (j + 1) * c)
+        ref = np.linalg.lstsq(Phi[sl], Y[sl, 1], rcond=None)[0][:3]
+        np.testing.assert_allclose(slope[j], ref / np.linalg.norm(ref), rtol=1e-9, atol=1e-9)
+        # Alone, the bowl's output picks its own affine gradient.
+        own = host(plan._moment_directions(_rows_with_outputs(rows, Y[:, :1]), frame)[1])[j]
+        ref0 = np.linalg.lstsq(Phi[sl], Y[sl, 0], rcond=None)[0][:3]
+        np.testing.assert_allclose(own, ref0 / np.linalg.norm(ref0), rtol=1e-9, atol=1e-9)
+    keys = xp.arange(k, dtype=xp.uint64)
+    lead = xp.asarray(np.tile([[1.0, 0.0, 0.0]], (k, 1)))
+    eye = xp.asarray(np.tile(np.eye(3), (k, 1, 1)))
     bank = plan._direction_bank(rows, lead, eye, eye, xp.ones(3), keys, frame)
-    assert bank.shape == (4, plan.settings.n_directions + 1, 3)
-    np.testing.assert_array_equal(host(bank[:, -1]), w)
+    assert bank.shape == (k, plan.settings.n_directions + 2, 3)
+    np.testing.assert_array_equal(host(bank[:, -2]), phd)
+    np.testing.assert_array_equal(host(bank[:, -1]), slope)
+
+
+def test_slope_moment_direction_of_a_constant_node_is_invalid():
+    rows, _ = _anisotropic_rows(np.random.default_rng(4))
+    flat = _rows_with_outputs(rows, np.full((int(rows.U.shape[0]), 1), 2.0))
+    plan = _whitened_plan()
+    assert np.all(np.isnan(host(plan._moment_directions(flat, plan._node_frame(flat))[1])))
+
+
+def _rows_with_outputs(rows, Y):
+    from src.art import SplitRows
+
+    return SplitRows(rows.U, xp.asarray(Y), rows.Phi, rows.labels, rows.counts)
 
 
 @pytest.mark.parametrize("options,message", [
     ({"soft_coordinates": "rotated"}, "soft_coordinates"),
     ({"soft_coordinates": "whitened", "split_search": "bins"}, "soft_coordinates"),
-    ({"phd_direction": "yes"}, "phd_direction"),
-    ({"phd_direction": True, "split_search": "gap"}, "phd_direction"),
+    ({"moment_directions": "yes"}, "moment_directions"),
+    ({"moment_directions": True, "split_search": "gap"}, "moment_directions"),
 ])
-def test_invalid_whitening_and_phd_settings(options, message):
+def test_invalid_whitening_and_moment_settings(options, message):
     from src.config import ARTSettings
 
     with pytest.raises(ValueError, match=message):

@@ -148,12 +148,17 @@ class ARTSettings:
     # unaffected, but gradient descent on the plane is not invariant to the coordinates: whitening
     # preconditions it, and makes the "std" gate width soft_temperature in every direction.
     soft_coordinates: Literal["raw", "whitened"] = "raw"
-    # Add each node's residual principal Hessian direction (Li 1992, Cook 1998) to the bins search's
-    # n_directions candidates: the eigenvector of largest |eigenvalue| of (1/n) sum_i r_i v_i v_i^T,
-    # with v the whitened points and r the residual of the node's affine fit (over the outputs, the
-    # largest |eigenvalue| of any output's matrix). It finds a direction of curvature the affine fit
-    # misses, such as the normal of a crease.
-    phd_direction: bool = False
+    # Add two moment directions of each node to the bins search's n_directions candidates, both
+    # from the node's whitened points v and its affine fit. The slope: the fit's slope mapped back
+    # to u, C^-1 cov(u, y) with C the node's covariance (the average gradient), of the output whose
+    # fit explains the most tolerance-scaled variance. The residual principal Hessian direction
+    # (Li 1992, Cook 1998): the eigenvector of largest |eigenvalue| of (1/n) sum_i r_i v_i v_i^T,
+    # r the fit's residual (over the outputs, the largest |eigenvalue| of any output's matrix).
+    # The pHd direction finds curvature the affine fit misses, such as the normal of a crease, and
+    # the slope finds where the output rises fastest, where the curvature estimates (the metric's
+    # eigenvectors and pHd) see little: at an inflection of a curved ridge the ridge bends no more
+    # than a weak bowl across it, and only the slope points along the ridge's profile.
+    moment_directions: bool = False
     # How every ART fit solves its least squares: "lstsq", as the reference ART does (no ridge;
     # Cholesky of the normal equations where their reciprocal condition is >= 1e-10, else QR
     # on the node's rows, then SVD; split-search fits without a ridge too), or "tikhonov",
@@ -183,10 +188,10 @@ class ARTSettings:
                 raise ValueError(f"ARTSettings.{name} must be one of {choices}; got {getattr(self, name)!r}.")
         if self.soft_coordinates == "whitened" and self.split_search != "soft":
             raise ValueError("soft_coordinates='whitened' needs split_search='soft'.")
-        if not isinstance(self.phd_direction, bool):
-            raise ValueError(f"phd_direction must be a bool; got {self.phd_direction!r}.")
-        if self.phd_direction and self.split_search == "gap":
-            raise ValueError("phd_direction needs split_search='bins' or 'soft' (a direction bank).")
+        if not isinstance(self.moment_directions, bool):
+            raise ValueError(f"moment_directions must be a bool; got {self.moment_directions!r}.")
+        if self.moment_directions and self.split_search == "gap":
+            raise ValueError("moment_directions needs split_search='bins' or 'soft' (a direction bank).")
         if self.sampling == "convex_combination" and self.validation_samples:
             raise ValueError("validation_samples needs sampling='hit_and_run' (fresh points inside each node).")
         if self.affine_search_from is not None and (

@@ -152,12 +152,12 @@ class ARTPlan:
         if self.settings.split_search != "gap":
             # Gathered feature and output blocks (one copy of each) for the batched Grams.
             search = 2 * (p + fd) + 4
-            nb, D = self.settings.n_bins, self.settings.n_directions + self.settings.phd_direction
+            nb, D = self.settings.n_bins, self.settings.n_directions + 2 * self.settings.moment_directions
             per_node = 3 * (nb - 1) * (p * p + p * fd + 1) + 2 * D * (nb - 1)
             search += -(-per_node // max(1, int(self.work_sizes(np.zeros(1, np.int64))[0])))
             # The whitened points, and the pHd matrix's weighted copy of them and residual.
-            whiten = self.settings.soft_coordinates == "whitened" or self.settings.phd_direction
-            search += d * whiten + (d + 2) * self.settings.phd_direction
+            whiten = self.settings.soft_coordinates == "whitened" or self.settings.moment_directions
+            search += d * whiten + (d + 2) * self.settings.moment_directions
         return 8 * (4 * d + 3 * fd + 2 * g + 2 * h * (d + 1) + 12 + search)
 
     @property
@@ -486,16 +486,16 @@ class ARTPlan:
     def _node_frame(self, rows: SplitRows) -> NodeFrame:
         """
         Each node's ``NodeFrame``, its whitening only for ``soft_coordinates="whitened"`` or
-        ``phd_direction``. The whitening reuses the covariance's eigendecomposition, which the
+        ``moment_directions``. The whitening reuses the covariance's eigendecomposition, which the
         direction bank needs anyway: any two whitenings differ by a rotation, and the soft search
-        and the pHd direction do not change under one.
+        and the moment directions do not change under one.
         """
         mean = rows.reduce(rows.U) / rows.counts[:, None]
         dU = rows.U - mean[rows.labels]
         cov = rows.cross(dU, dU)
         evals, evecs = xp.linalg.eigh(cov)
         s = self.settings
-        if s.soft_coordinates != "whitened" and not s.phd_direction:
+        if s.soft_coordinates != "whitened" and not s.moment_directions:
             return NodeFrame(mean, evals, evecs)
         n = rows.counts.astype(xp.float64)[:, None]
         lam = xp.maximum(evals / n + 1e-14 * (xp.trace(cov, axis1=1, axis2=2)[:, None] / n), 1e-300)
@@ -514,7 +514,7 @@ class ARTPlan:
         (K, D, d) unit candidate normals in ``u``: the split strategy's leading direction,
         its next eigenvectors, the leading covariance direction of the points, and
         node-keyed random directions to fill ``n_directions`` (``n_dir`` in the companion);
-        with ``phd_direction``, one more, the residual pHd direction (``_phd_direction``).
+        with ``moment_directions``, two more, the pHd direction and the slope (``_moment_directions``).
         """
         D, d = self.settings.n_directions, self.d
         dirs = [lead]
@@ -532,19 +532,25 @@ class ARTPlan:
             g = box_muller(r[:, : n_rand * d], r[:, n_rand * d :]).reshape(-1, n_rand, d)
             dirs.extend(unit_rows(g[:, i]) for i in range(n_rand))
         dirs = dirs[:D]
-        if self.settings.phd_direction:
-            dirs.append(self._phd_direction(rows, frame))
+        if self.settings.moment_directions:
+            dirs.extend(self._moment_directions(rows, frame))
         return xp.stack(dirs, axis=1)
 
-    def _phd_direction(self, rows: SplitRows, frame: NodeFrame) -> Array:
+    def _moment_directions(self, rows: SplitRows, frame: NodeFrame) -> tuple[Array, Array]:
         """
-        (K, d) unit normals in ``u``: each node's residual principal Hessian direction, the
-        eigenvector of largest |eigenvalue| of ``H = (1/n) sum_i r_i v_i v_i^T`` over the
-        whitened points ``v``, ``r`` the residual of the node's affine fit, mapped back by
-        ``white``. In ``v`` the points have mean 0 and covariance I (up to the frame's floor),
-        so the fit's slope is the cross-moment ``(1/n) sum_i v_i y_i``. Several outputs (each
-        scaled by its tolerance) give one ``H`` each, and the largest |eigenvalue| among them
-        all picks the direction: summing them could cancel opposite curvatures.
+        Two (K, d) unit normals in ``u`` per node, from the affine fit on the whitened points ``v``
+        (mean 0 and covariance I up to the frame's floor, so the fit's slope is the cross-moment
+        ``b = (1/n) sum_i v_i y_i``), each mapped back by ``white``:
+
+        - the residual principal Hessian direction: the eigenvector of largest |eigenvalue| of
+          ``H = (1/n) sum_i r_i v_i v_i^T``, ``r`` the fit's residual. Several outputs (each scaled
+          by its tolerance) give one ``H`` each, and the largest |eigenvalue| among them all picks
+          the direction: summing them could cancel opposite curvatures.
+        - the slope ``white b = C^-1 cov(u, y)``, the affine fit's gradient in ``u``, of the output
+          with the largest ``|b|^2``, the variance its fit explains. A curvature estimate sees no
+          more along a curved ridge than across it where the ridge inflects, and the slope is
+          largest there. A constant node has slope zero, for which ``unit_rows`` returns NaN and
+          the bins search finds no valid cut along the candidate.
         """
         K, d, fd = int(rows.counts.shape[0]), self.d, int(rows.Y.shape[1])
         n = rows.counts.astype(xp.float64)
@@ -558,7 +564,9 @@ class ARTPlan:
         ev, E = xp.linalg.eigh(H.reshape(K * fd, d, d))
         top = xp.argmax(xp.abs(ev.reshape(K, fd * d)), axis=1)
         t = E.reshape(K, fd, d, d)[xp.arange(K), top // d, :, top % d]
-        return unit_rows(det_einsum("kij,kj->ki", frame.white, t))
+        steepest = b[xp.arange(K), :, xp.argmax(xp.sum(b**2, axis=1), axis=1)]
+        return (unit_rows(det_einsum("kij,kj->ki", frame.white, t)),
+                unit_rows(det_einsum("kij,kj->ki", frame.white, steepest)))  # fmt: skip
 
     def _search_rows(self, rows: SplitRows) -> SplitRows:
         """

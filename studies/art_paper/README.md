@@ -43,7 +43,7 @@ and each case's ranks start as further steps of the same job. With two held node
 (`TOTAL=16 FIRST=0` on one, `TOTAL=16 FIRST=8` on the other). A run that stops leaves its finished cases in place: running the
 same command again continues with the rest.
 
-The 2-D partition figure (each function's leaves under the plain and the whitened + pHd soft search, with the
+The 2-D partition figure (each function's leaves under the plain and the whitened soft search with the moment directions, with the
 kink and the spherical piecewise function beside the study's functions) takes seconds on one CPU process:
 
 ```bash

@@ -1,6 +1,6 @@
 """
 2-D ART leaf partitions on the study's functions, the plain soft search (``art_quadratic``) beside the whitened
-search with the pHd direction (``art_quadratic_both``): one column per function, the true function on top and
+search with the moment directions (``art_quadratic_both``): one column per function, the true function on top and
 each method's leaves below, with its leaf and query counts.
 
     python -m studies.art_paper.partitions sweep [function ...]   # leaves and queries per tolerance
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT))
 
 from studies.art_paper import case, spec  # noqa: E402
 
-METHODS = {"art_quadratic": "ART", "art_quadratic_both": "ART, whitened + pHd"}
+METHODS = {"art_quadratic": "ART", "art_quadratic_both": "ART, whitened + moments"}
 OUT = ROOT / "studies" / "art_paper" / "output" / "figures" / "partitions_2d.png"
 # The tolerance of each column: trees of tens of leaves, where the partitions are still readable.
 TOLERANCES = {"gaussian_mixture": 0.002, "wave": 0.001, "rosenbrock": 0.05, "spherical": 0.1, "kink": 0.005, "crease": 0.002,
