@@ -1,0 +1,560 @@
+{
+ "profile": {
+  "points": 600,
+  "f_x1": "95",
+  "f_x2": "10",
+  "leaf_x1": "0",
+  "leaf_x2": "98",
+  "residual_at_0": "93",
+  "residual_best": "67",
+  "residual_cut": "0.28",
+  "leaf_at_residual_cut": "46",
+  "proxy_x1": "0"
+ },
+ "scale": {
+  "lost_at": "2e-2"
+ },
+ "settings": {
+  "m": 10
+ },
+ "designs": [
+  {
+   "name": "Wave + strong bowl",
+   "case": "bowl3_d6",
+   "d": 6,
+   "tol": "0.01",
+   "f": {
+    "leaves": "289,748",
+    "evals": "81,708,935",
+    "time": "10.3",
+    "max": "7.13",
+    "seeds": 3,
+    "leaves_n": 289748,
+    "time_n": 10.313186560058966
+   },
+   "residual": {
+    "leaves": "19",
+    "evals": "5,357",
+    "time": "0.4",
+    "max": "3.25",
+    "seeds": 3,
+    "leaves_n": 19,
+    "time_n": 0.36550109391100705
+   },
+   "proxy": {
+    "leaves": "7",
+    "evals": "1,973",
+    "time": "0.4",
+    "max": "1.53",
+    "seeds": 3,
+    "leaves_n": 7,
+    "time_n": 0.3651970608625561
+   },
+   "full": {
+    "leaves": "6",
+    "evals": "1,691",
+    "time": "0.2",
+    "max": "1.62",
+    "seeds": 3,
+    "leaves_n": 6,
+    "time_n": 0.15897995000705123
+   }
+  },
+  {
+   "name": "Weak wave + strong quadratic",
+   "case": "masked_d13",
+   "d": 13,
+   "tol": "0.003",
+   "f": {
+    "leaves": "238",
+    "evals": "250,375",
+    "time": "0.7",
+    "max": "1.18",
+    "seeds": 3,
+    "leaves_n": 238,
+    "time_n": 0.7387072530109435
+   },
+   "residual": {
+    "leaves": "933",
+    "evals": "981,515",
+    "time": "2.6",
+    "max": "3.59",
+    "seeds": 3,
+    "leaves_n": 933,
+    "time_n": 2.5728023399133235
+   },
+   "proxy": {
+    "leaves": "9",
+    "evals": "9,467",
+    "time": "0.4",
+    "max": "1.77",
+    "seeds": 3,
+    "leaves_n": 9,
+    "time_n": 0.4391199538949877
+   },
+   "full": {
+    "leaves": "8",
+    "evals": "8,415",
+    "time": "0.2",
+    "max": "1.42",
+    "seeds": 3,
+    "leaves_n": 8,
+    "time_n": 0.23955455888062716
+   }
+  },
+  {
+   "name": "Wave",
+   "case": "wave_d16",
+   "d": 16,
+   "tol": "0.003",
+   "f": {
+    "leaves": "24",
+    "evals": "36,767",
+    "time": "0.5",
+    "max": "1.00",
+    "seeds": 3,
+    "leaves_n": 24,
+    "time_n": 0.5027550719678402
+   },
+   "residual": {
+    "leaves": "29",
+    "evals": "44,427",
+    "time": "2.8",
+    "max": "1.26",
+    "seeds": 3,
+    "leaves_n": 29,
+    "time_n": 2.7797442509327084
+   },
+   "proxy": {
+    "leaves": "19",
+    "evals": "29,107",
+    "time": "0.8",
+    "max": "1.08",
+    "seeds": 3,
+    "leaves_n": 19,
+    "time_n": 0.7927872000727803
+   },
+   "full": {
+    "leaves": "20",
+    "evals": "30,639",
+    "time": "2.0",
+    "max": "0.83",
+    "seeds": 3,
+    "leaves_n": 20,
+    "time_n": 1.9826550101861358
+   }
+  },
+  {
+   "name": "Two creases",
+   "case": "crease_d16",
+   "d": 16,
+   "tol": "0.01",
+   "f": {
+    "leaves": "20",
+    "evals": "30,639",
+    "time": "1.4",
+    "max": "0.97",
+    "seeds": 3,
+    "leaves_n": 20,
+    "time_n": 1.4380571858491749
+   },
+   "residual": {
+    "leaves": "39",
+    "evals": "59,747",
+    "time": "3.1",
+    "max": "1.73",
+    "seeds": 3,
+    "leaves_n": 39,
+    "time_n": 3.095089558046311
+   },
+   "proxy": {
+    "leaves": "21",
+    "evals": "32,171",
+    "time": "0.6",
+    "max": "1.86",
+    "seeds": 3,
+    "leaves_n": 21,
+    "time_n": 0.5771686860825866
+   },
+   "full": {
+    "leaves": "24",
+    "evals": "36,767",
+    "time": "1.8",
+    "max": "1.50",
+    "seeds": 3,
+    "leaves_n": 24,
+    "time_n": 1.8155679870396852
+   }
+  },
+  {
+   "name": "Gaussian mixture",
+   "case": "gaussian_mixture_d16",
+   "d": 16,
+   "tol": "0.1",
+   "f": {
+    "leaves": "895",
+    "evals": "1,371,139",
+    "time": "8.4",
+    "max": "2.15",
+    "seeds": 3,
+    "leaves_n": 895,
+    "time_n": 8.378036007052287
+   },
+   "residual": {
+    "leaves": "259",
+    "evals": "396,787",
+    "time": "9.2",
+    "max": "3.57",
+    "seeds": 3,
+    "leaves_n": 259,
+    "time_n": 9.181839823024347
+   },
+   "proxy": {
+    "leaves": "119",
+    "evals": "182,307",
+    "time": "1.5",
+    "max": "2.10",
+    "seeds": 3,
+    "leaves_n": 119,
+    "time_n": 1.4744829370174557
+   },
+   "full": {
+    "leaves": "126",
+    "evals": "193,031",
+    "time": "4.9",
+    "max": "3.07",
+    "seeds": 3,
+    "leaves_n": 126,
+    "time_n": 4.911951597081497
+   }
+  },
+  {
+   "name": "Gaussian ridge",
+   "case": "gaussian_ridge_d16",
+   "d": 16,
+   "tol": "0.02",
+   "f": {
+    "leaves": "2,262",
+    "evals": "3,465,383",
+    "time": "8.9",
+    "max": "2.57",
+    "seeds": 3,
+    "leaves_n": 2262,
+    "time_n": 8.938957842998207
+   },
+   "residual": {
+    "leaves": "4,233",
+    "evals": "6,484,955",
+    "time": "18.3",
+    "max": "3.53",
+    "seeds": 3,
+    "leaves_n": 4233,
+    "time_n": 18.336953593883663
+   },
+   "proxy": {
+    "leaves": "1,087",
+    "evals": "1,665,283",
+    "time": "2.1",
+    "max": "2.49",
+    "seeds": 3,
+    "leaves_n": 1087,
+    "time_n": 2.0617194960359484
+   },
+   "full": {
+    "leaves": "1,871",
+    "evals": "2,866,371",
+    "time": "14.8",
+    "max": "2.60",
+    "seeds": 3,
+    "leaves_n": 1871,
+    "time_n": 14.812421479960904
+   }
+  },
+  {
+   "name": "Curved ridge",
+   "case": "curved_ridge_d16",
+   "d": 16,
+   "tol": "0.01",
+   "f": {
+    "leaves": "326",
+    "evals": "499,431",
+    "time": "5.3",
+    "max": "1.36",
+    "seeds": 3,
+    "leaves_n": 326,
+    "time_n": 5.320768917910755
+   },
+   "residual": {
+    "leaves": "365",
+    "evals": "559,179",
+    "time": "7.0",
+    "max": "1.80",
+    "seeds": 3,
+    "leaves_n": 365,
+    "time_n": 6.993900922127068
+   },
+   "proxy": {
+    "leaves": "284",
+    "evals": "435,087",
+    "time": "1.7",
+    "max": "1.83",
+    "seeds": 3,
+    "leaves_n": 284,
+    "time_n": 1.7126905580516905
+   },
+   "full": {
+    "leaves": "188",
+    "evals": "288,015",
+    "time": "4.3",
+    "max": "1.56",
+    "seeds": 3,
+    "leaves_n": 188,
+    "time_n": 4.263297553174198
+   }
+  }
+ ],
+ "high": [
+  {
+   "name": "Wave",
+   "case": "wave_d32",
+   "d": 32,
+   "tol": "0.01",
+   "f": null,
+   "residual": {
+    "leaves": "20",
+    "evals": "112,239",
+    "time": "7.7",
+    "max": "0.92",
+    "seeds": 1,
+    "leaves_n": 20,
+    "time_n": 7.719631863059476
+   },
+   "proxy": {
+    "leaves": "18",
+    "evals": "101,015",
+    "time": "6.3",
+    "max": "0.54",
+    "seeds": 3,
+    "leaves_n": 18,
+    "time_n": 6.287351569859311
+   },
+   "full": {
+    "leaves": "16",
+    "evals": "89,791",
+    "time": "21.8",
+    "max": "1.01",
+    "seeds": 3,
+    "leaves_n": 16,
+    "time_n": 21.774334500078112
+   }
+  },
+  {
+   "name": "Near-ridge",
+   "case": "near_ridge_d32",
+   "d": 32,
+   "tol": "0.01",
+   "f": null,
+   "residual": {
+    "leaves": "24",
+    "evals": "134,687",
+    "time": "10.3",
+    "max": "0.92",
+    "seeds": 1,
+    "leaves_n": 24,
+    "time_n": 10.257848769193515
+   },
+   "proxy": {
+    "leaves": "17",
+    "evals": "95,403",
+    "time": "6.3",
+    "max": "0.60",
+    "seeds": 3,
+    "leaves_n": 17,
+    "time_n": 6.258974821073934
+   },
+   "full": {
+    "leaves": "17",
+    "evals": "95,403",
+    "time": "24.1",
+    "max": "1.06",
+    "seeds": 3,
+    "leaves_n": 17,
+    "time_n": 24.08123543509282
+   }
+  },
+  {
+   "name": "Two creases",
+   "case": "crease_d32",
+   "d": 32,
+   "tol": "0.02",
+   "f": null,
+   "residual": {
+    "leaves": "17",
+    "evals": "95,403",
+    "time": "8.7",
+    "max": "1.27",
+    "seeds": 1,
+    "leaves_n": 17,
+    "time_n": 8.651266345055774
+   },
+   "proxy": {
+    "leaves": "16",
+    "evals": "89,791",
+    "time": "3.7",
+    "max": "1.06",
+    "seeds": 3,
+    "leaves_n": 16,
+    "time_n": 3.7449929579161108
+   },
+   "full": {
+    "leaves": "28",
+    "evals": "157,135",
+    "time": "31.4",
+    "max": "0.67",
+    "seeds": 3,
+    "leaves_n": 28,
+    "time_n": 31.44167631585151
+   }
+  },
+  {
+   "name": "Gaussian mixture",
+   "case": "gaussian_mixture_d32",
+   "d": 32,
+   "tol": "0.1",
+   "f": null,
+   "residual": {
+    "leaves": "157",
+    "evals": "881,083",
+    "time": "24.9",
+    "max": "2.10",
+    "seeds": 1,
+    "leaves_n": 157,
+    "time_n": 24.931098996894434
+   },
+   "proxy": {
+    "leaves": "86",
+    "evals": "482,631",
+    "time": "9.3",
+    "max": "2.03",
+    "seeds": 3,
+    "leaves_n": 86,
+    "time_n": 9.274546260014176
+   },
+   "full": {
+    "leaves": "85",
+    "evals": "477,019",
+    "time": "62.1",
+    "max": "2.10",
+    "seeds": 3,
+    "leaves_n": 85,
+    "time_n": 62.130498538026586
+   }
+  },
+  {
+   "name": "Wave",
+   "case": "wave_d50",
+   "d": 50,
+   "tol": "0.01",
+   "f": null,
+   "residual": {
+    "leaves": "22",
+    "evals": "291,763",
+    "time": "57.0",
+    "max": "0.79",
+    "seeds": 1,
+    "leaves_n": 22,
+    "time_n": 57.04624105687253
+   },
+   "proxy": {
+    "leaves": "19",
+    "evals": "251,977",
+    "time": "39.9",
+    "max": "0.72",
+    "seeds": 3,
+    "leaves_n": 19,
+    "time_n": 39.92983210505918
+   },
+   "full": {
+    "cap": "150",
+    "seeds": 1
+   }
+  },
+  {
+   "name": "Two creases",
+   "case": "crease_d50",
+   "d": 50,
+   "tol": "0.02",
+   "f": null,
+   "residual": {
+    "leaves": "16",
+    "evals": "212,191",
+    "time": "23.7",
+    "max": "1.73",
+    "seeds": 1,
+    "leaves_n": 16,
+    "time_n": 23.666056657908484
+   },
+   "proxy": {
+    "leaves": "16",
+    "evals": "212,191",
+    "time": "23.5",
+    "max": "0.78",
+    "seeds": 3,
+    "leaves_n": 16,
+    "time_n": 23.547892045928165
+   },
+   "full": {
+    "cap": "150",
+    "seeds": 1
+   }
+  },
+  {
+   "name": "Wave",
+   "case": "wave_d64",
+   "d": 64,
+   "tol": "0.01",
+   "f": null,
+   "residual": {
+    "cap": "150",
+    "seeds": 1
+   },
+   "proxy": {
+    "leaves": "19",
+    "evals": "407,587",
+    "time": "274.5",
+    "max": "0.65",
+    "seeds": 1,
+    "leaves_n": 19,
+    "time_n": 274.47534895292483
+   },
+   "full": null
+  },
+  {
+   "name": "Two creases",
+   "case": "crease_d64",
+   "d": 64,
+   "tol": "0.02",
+   "f": null,
+   "residual": {
+    "cap": "150",
+    "seeds": 1
+   },
+   "proxy": {
+    "leaves": "16",
+    "evals": "343,231",
+    "time": "161.3",
+    "max": "0.67",
+    "seeds": 1,
+    "leaves_n": 16,
+    "time_n": 161.2835946509149
+   },
+   "full": null
+  }
+ ],
+ "high_leaf_ratio": "1.12",
+ "high_speed": [
+  "3",
+  "8"
+ ],
+ "curved_excess": "51"
+}

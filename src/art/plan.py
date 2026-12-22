@@ -28,11 +28,11 @@ from src.art.routing import RoutingTable
 from src.art.sampling import HitAndRunSampler, NodePolytopes
 from src.art.split_search import (
     SplitRows,
+    frozen_loss,
     hard_sse,
     interleave,
     median_neighbour_distance,
     segment_sum,
-    soft_gates,
     soft_objective,
     soft_step,
     unit_rows,
@@ -101,6 +101,9 @@ class ARTPlan:
         self.convex_sampling = s.sampling == "convex_combination"
         # Every node's training budget, n = ceil(m p) in the companion (m: sample_multiplier).
         self.n_target = 0 if self.convex_sampling else math.ceil(s.sample_multiplier * self.n_coefficients)
+        # The split searches rank and move planes with the affine proxy (_search_rows) instead of the leaf model.
+        start = s.affine_search_from
+        self.affine_proxy = start is not None and self.n_coefficients >= start and self.n_coefficients != d + 1
         self.n_val = int(s.validation_samples)
         minimum = max(self.n_coefficients, s.min_side_points, math.ceil(s.min_side_fraction * self.n_target))
         if not self.convex_sampling and self.n_target < 2 * minimum:
@@ -122,7 +125,7 @@ class ARTPlan:
         self.counters = {
             "splits": 0, "split_failed": 0, "rank_deficient": 0, "insufficient_sampling": 0,
             "soft_fallback": 0, "soft_gradient_converged": 0, "soft_line_search_stalled": 0,
-            "soft_gate_saturated": 0, "soft_nonfinite": 0, "soft_iteration_limit": 0,
+            "soft_gate_saturated": 0, "soft_nonfinite": 0, "soft_iteration_limit": 0, "soft_reverted": 0,
         }  # fmt: skip
 
     def minimum_side(self, counts: Array) -> Array:
@@ -152,12 +155,16 @@ class ARTPlan:
         if self.settings.split_search != "gap":
             # Gathered feature and output blocks (one copy of each) for the batched Grams.
             search = 2 * (p + fd) + 4
-            nb, D = self.settings.n_bins, self.settings.n_directions + 2 * self.settings.moment_directions
+            nb = self.settings.n_bins
+            D = self.settings.n_directions + 2 * self.settings.moment_directions + self.affine_proxy
             per_node = 3 * (nb - 1) * (p * p + p * fd + 1) + 2 * D * (nb - 1)
             search += -(-per_node // max(1, int(self.work_sizes(np.zeros(1, np.int64))[0])))
             # The whitened points, and the pHd matrix's weighted copy of them and residual.
-            whiten = self.settings.soft_coordinates == "whitened" or self.settings.moment_directions
+            whiten = self.settings.soft_coordinates == "whitened" or self.settings.moment_directions or self.affine_proxy
             search += d * whiten + (d + 2) * self.settings.moment_directions
+            # The proxy's residual, its features without and with the plane feature, the centred
+            # points the feature is formed from, and the plane feature's per-row terms.
+            search += (fd + 3 * d + 6) * self.affine_proxy
         return 8 * (4 * d + 3 * fd + 2 * g + 2 * h * (d + 1) + 12 + search)
 
     @property
@@ -447,16 +454,27 @@ class ARTPlan:
             return lead, xp.where(ok, z, xp.nan)
         rows = self._split_rows(data, U)
         frame = self._node_frame(rows)
-        bank = self._direction_bank(rows, lead, V, M, width, keys, frame)
-        search_rows = self._search_rows(rows)
-        w, z, _ = self._bins_search(rows, bank, search_rows)
+        search_rows = self._search_rows(rows, frame)
+        bank = self._direction_bank(rows, lead, V, M, width, keys, frame, search_rows)
+        w, z, sse = self._bins_search(rows, bank, search_rows)
         if mode == "soft":
             if progress is not None:
                 progress()
+            w_bins, z_bins = w, z
+            # On the proxy, every plane the soft search keeps leaves p rows per side, so the leaf
+            # model can judge it below; the leaf model's own search may cut thinner before top-up.
+            minimum = xp.maximum(self.n_coefficients, self.minimum_side(rows.counts)) if self.affine_proxy else None
             if self.settings.soft_coordinates == "whitened":
-                w, z = self._whitened_soft_refine(search_rows, w, z, frame, progress)
+                w, z = self._whitened_soft_refine(search_rows, w, z, frame, progress, minimum)
             else:
-                w, z = self._soft_refine(search_rows, w, z, progress)
+                w, z, _ = self._soft_refine(search_rows, w, z, progress, minimum)
+            if self.affine_proxy:
+                # The soft search descended the proxy; a plane the leaf model's hard fit judges
+                # worse than the bins search's, or cannot judge (infinite SSE), is replaced by it.
+                soft_sse, _ = hard_sse(rows, w, z, minimum)
+                worse = soft_sse > sse
+                self.counters["soft_reverted"] += int(xp.sum(worse))
+                w, z = xp.where(worse[:, None], w_bins, w), xp.where(worse, z_bins, z)
         return w, z
 
     def _metric_basis(self, data: SplitData, splitter) -> tuple[Array, Array]:
@@ -485,8 +503,8 @@ class ARTPlan:
 
     def _node_frame(self, rows: SplitRows) -> NodeFrame:
         """
-        Each node's ``NodeFrame``, its whitening only for ``soft_coordinates="whitened"`` or
-        ``moment_directions``. The whitening reuses the covariance's eigendecomposition, which the
+        Each node's ``NodeFrame``, its whitening only for ``soft_coordinates="whitened"``,
+        ``moment_directions`` or the affine proxy. The whitening reuses the covariance's eigendecomposition, which the
         direction bank needs anyway: any two whitenings differ by a rotation, and the soft search
         and the moment directions do not change under one.
         """
@@ -495,7 +513,7 @@ class ARTPlan:
         cov = rows.cross(dU, dU)
         evals, evecs = xp.linalg.eigh(cov)
         s = self.settings
-        if s.soft_coordinates != "whitened" and not s.moment_directions:
+        if s.soft_coordinates != "whitened" and not s.moment_directions and not self.affine_proxy:
             return NodeFrame(mean, evals, evecs)
         n = rows.counts.astype(xp.float64)[:, None]
         lam = xp.maximum(evals / n + 1e-14 * (xp.trace(cov, axis1=1, axis2=2)[:, None] / n), 1e-300)
@@ -509,12 +527,14 @@ class ARTPlan:
                 V[idx] = dU[idx] @ white[nodes]
         return NodeFrame(mean, evals, evecs, white, root, V)
 
-    def _direction_bank(self, rows: SplitRows, lead, V, M, width, keys, frame: NodeFrame) -> Array:
+    def _direction_bank(self, rows: SplitRows, lead, V, M, width, keys, frame: NodeFrame,
+                        search_rows: SplitRows) -> Array:  # fmt: skip
         """
         (K, D, d) unit candidate normals in ``u``: the split strategy's leading direction,
         its next eigenvectors, the leading covariance direction of the points, and
         node-keyed random directions to fill ``n_directions`` (``n_dir`` in the companion);
-        with ``moment_directions``, two more, the pHd direction and the slope (``_moment_directions``).
+        with ``moment_directions``, two more, the pHd direction and the slope (``_moment_directions``),
+        and on the affine proxy one more, the residual's energy direction (``_energy_direction``).
         """
         D, d = self.settings.n_directions, self.d
         dirs = [lead]
@@ -534,6 +554,8 @@ class ARTPlan:
         dirs = dirs[:D]
         if self.settings.moment_directions:
             dirs.extend(self._moment_directions(rows, frame))
+        if self.affine_proxy:
+            dirs.append(self._energy_direction(search_rows, frame))
         return xp.stack(dirs, axis=1)
 
     def _moment_directions(self, rows: SplitRows, frame: NodeFrame) -> tuple[Array, Array]:
@@ -568,18 +590,55 @@ class ARTPlan:
         return (unit_rows(det_einsum("kij,kj->ki", frame.white, t)),
                 unit_rows(det_einsum("kij,kj->ki", frame.white, steepest)))  # fmt: skip
 
-    def _search_rows(self, rows: SplitRows) -> SplitRows:
+    def _energy_direction(self, search_rows: SplitRows, frame: NodeFrame) -> Array:
+        """
+        (K, d) unit normal in ``u`` per node: the eigenvector of largest |eigenvalue| of
+        ``H = (1/n) sum_i (|r_i|^2 - mean |r|^2) v_i v_i^T`` on the whitened points ``v``, mapped
+        back by ``white``, with ``r`` the proxy's outputs, the residual of the node's leaf fit.
+        That residual is orthogonal to every leaf feature, so its slope and its pHd matrix are
+        zero and the moment directions cannot see it; its energy is not, and grows along the
+        direction the leaf model misfits (in the tails for a quartic term, at the centre for a
+        crease). The energy sums the outputs, scaled by their tolerances, so opposite
+        curvatures cannot cancel. The direction is exact for points spread evenly in angle;
+        a box's corners tilt it, and like every candidate it only seeds the searches.
+        """
+        n = search_rows.counts.astype(xp.float64)
+        lab = search_rows.labels
+        r2 = xp.sum(search_rows.Y**2, axis=1)
+        c = r2 - (search_rows.reduce(r2) / n)[lab]
+        H = search_rows.cross(frame.V * c[:, None], frame.V) / n[:, None, None]
+        ev, E = xp.linalg.eigh(H)
+        t = E[xp.arange(int(n.shape[0])), :, xp.argmax(xp.abs(ev), axis=1)]
+        return unit_rows(det_einsum("kij,kj->ki", frame.white, t))
+
+    def _search_rows(self, rows: SplitRows, frame: NodeFrame) -> SplitRows:
         """
         The rows whose fits rank the bins search's cuts and drive the soft search: ``rows`` (the
-        leaf model's features), or from ``ARTSettings.affine_search_from`` coefficients the same
-        points with affine features ``[u, 1]``, whose fits cost ``(d + 1)^3`` instead of ``p^3``
-        per system. The screened binned candidates are ranked by the leaf model's hard SSE.
+        leaf model's features), or from ``ARTSettings.affine_search_from`` coefficients the affine
+        proxy, whose fits cost ``(d + 2)^3`` instead of ``p^3`` per system: the same points with
+        features ``[v, 1]`` (the whitened points, which span the affine functions of ``u`` with a
+        Gram near ``n I`` at any depth) plus the plane feature of the plane being judged
+        (``SplitRows.at_plane``, scaled by the node's spread along it) and, as outputs, the
+        residual ``y - Phi beta`` of the node's own fit with the leaf model.
+        The node's fit lies in both children's model spaces, so the leaf model's two-child SSE is
+        the same for the residual as for ``y`` (exactly without a ridge), while a fit of ``y``
+        itself would spend its cuts on curvature the leaves fit exactly (a strong quadratic beside
+        a weak non-quadratic term). The residual of a term even across the plane (``|t|``,
+        ``t^4``) has almost no slope in either half, so an affine fit of it sees almost no gain
+        from the right cut and prefers one to the side; the plane feature lets each child fit the
+        curvature across the plane, which the leaf model would fit too. The proxy only screens:
+        ``_bins_search`` and ``_propose`` judge its planes by the leaf model's hard SSE on ``y``.
+        A node whose own fit is not finite (a singular Gram without a ridge) keeps ``y``.
         """
-        start = self.settings.affine_search_from
-        if start is None or self.n_coefficients < start or rows.Phi.shape[1] == self.d + 1:
+        if not self.affine_proxy:
             return rows
-        Phi = xp.concatenate([rows.U, xp.ones((int(rows.U.shape[0]), 1))], axis=1)
-        return SplitRows(rows.U, rows.Y, Phi, rows.labels, rows.counts, ridge=rows.ridge)
+        beta = rows.solve(*rows.gram())  # (K, p, fd)
+        fitted = xp.all(xp.isfinite(beta), axis=(1, 2))[rows.labels]
+        R = rows.Y - det_einsum("np,npf->nf", rows.Phi, beta[rows.labels])
+        R = xp.where(fitted[:, None], R, rows.Y)
+        Phi = xp.concatenate([frame.V, xp.ones((int(rows.U.shape[0]), 1))], axis=1)
+        spread = frame.root[:, :, None] * frame.evecs.transpose(0, 2, 1)  # white^-1: |spread w|^2 = w^T cov w
+        return SplitRows(rows.U, R, Phi, rows.labels, rows.counts, ridge=rows.ridge, center=frame.mean, spread=spread)
 
     def _bins_search(self, rows: SplitRows, bank: Array, search_rows: SplitRows) -> tuple[Array, Array, Array]:
         """
@@ -587,6 +646,10 @@ class ARTPlan:
         from per-bin sums of ``search_rows`` (``SplitRows.cut_sums``: one data pass per direction),
         keep the ``n_screened`` best per node as a screen, then recompute their SSE directly
         with the leaf model's ``rows`` (``hard_sse``) and return the best ``(w, z)`` and its SSE.
+        On the affine proxy each direction's fits see that direction's plane feature, and the
+        screen keeps each direction's best cut and takes the ``n_screened`` best directions: the
+        proxy's few best cuts are often neighbours along one direction, and the leaf model would
+        then never judge a second direction.
         Only cuts between distinct scores that leave ``min_side`` points per side are candidates.
         The SSE is the hard objective ``SSE(a, z)`` of the companion.
         """
@@ -612,18 +675,25 @@ class ARTPlan:
             ok = eligible & (ss[at] > ss[at - 1])
             # Per node only (batched products over its own sorted rows), so nothing
             # depends on the other nodes of the batch.
-            GL, BL, CL, GR, BR, CR = search_rows.cut_sums(order, pos)
+            fits = search_rows if search_rows.center is None else search_rows.at_plane(bank[:, j])[0]
+            GL, BL, CL, GR, BR, CR = fits.cut_sums(order, pos)
             sse = xp.zeros((K, nb - 1))
             for Gs, Bs, Cs in ((GL, BL, CL), (GR, BR, CR)):
-                beta = search_rows.solve(Gs, Bs)
+                beta = fits.solve(Gs, Bs)
                 sse = sse + Cs - 2 * xp.sum(beta * Bs, axis=(2, 3)) + xp.sum(beta * det_matmul(Gs, beta), axis=(2, 3))
-            screen[:, j] = xp.where(ok, sse, xp.inf)
+            screen[:, j] = xp.where(ok & xp.isfinite(sse), sse, xp.inf)  # a NaN would win no min and lose its direction
             z_all[:, j] = ss[at]
         flat = screen.reshape(K, -1)
-        n_keep = min(self.settings.n_screened, flat.shape[1])
         best_w, best_z = bank[:, 0], xp.full(K, xp.nan)
         best_sse = xp.full(K, xp.inf)
-        cand = xp.argsort(flat, axis=1)[:, :n_keep]
+        if search_rows.center is None:
+            n_keep = min(self.settings.n_screened, flat.shape[1])
+            cand = xp.argsort(flat, axis=1)[:, :n_keep]
+        else:
+            n_keep = min(self.settings.n_screened, D)
+            per_dir = xp.argmin(screen, axis=2)  # (K, D): each direction's best cut
+            dirs = xp.argsort(xp.min(screen, axis=2), axis=1)[:, :n_keep]
+            cand = dirs * (nb - 1) + xp.take_along_axis(per_dir, dirs, axis=1)
         for t in range(n_keep):
             c = cand[:, t]
             j, i = c // (nb - 1), c % (nb - 1)
@@ -637,15 +707,18 @@ class ARTPlan:
             best_sse = xp.minimum(sse, best_sse)
         return best_w, best_z, best_sse
 
-    def _whitened_soft_refine(self, rows: SplitRows, w0: Array, z0: Array, frame: NodeFrame,
-                              progress) -> tuple[Array, Array]:  # fmt: skip
+    def _whitened_soft_refine(self, rows: SplitRows, w0: Array, z0: Array, frame: NodeFrame, progress,
+                              minimum: Array | None = None) -> tuple[Array, Array]:  # fmt: skip
         """
         ``_soft_refine`` on each node's whitened points ``v``, for ``soft_coordinates="whitened"``.
         The start plane ``w0^T u = z0`` is ``wv^T v = z0 - w0^T mean`` with ``wv = white^-1 w0``,
         and the found plane ``wv^T v = zv`` is ``(white wv)^T (u - mean) = zv``. Its cut in ``u`` is
         the smallest ``u``-score among the points on the right in ``v``, so the predicate in ``u``
         reproduces the partition the search judged; mapping ``zv`` alone could move a point that
-        lies on the plane. A node the search left unchanged keeps the bins search's plane exactly.
+        lies on the plane. A node whose search kept no step keeps the bins search's plane exactly;
+        one that moved only its offset (a 1-D node has no other move) keeps the move. On the
+        affine proxy the plane feature of ``wv`` in ``v`` is the one the bins search judged in
+        ``u``: the node's spread along a unit ``wv`` is 1.
         """
         lab = rows.labels
         wv = det_einsum("kij,kj->ki", frame.evecs.transpose(0, 2, 1), w0) * frame.root
@@ -653,8 +726,10 @@ class ARTPlan:
         wv0, zv0 = wv / norm[:, None], (z0 - xp.sum(w0 * frame.mean, axis=1)) / norm
         white_rows = copy.copy(rows)  # shares the fit features, the sums' layout and the CPU blocks
         white_rows.U = frame.V
-        wv1, zv1 = self._soft_refine(white_rows, wv0, zv0, progress)
-        kept = xp.all(wv1 == wv0, axis=1)
+        if rows.center is not None:  # V is centred and whitened by construction
+            white_rows.center, white_rows.spread, white_rows.scale = xp.zeros_like(rows.center), None, None
+        wv1, zv1, moved = self._soft_refine(white_rows, wv0, zv0, progress, minimum)
+        kept = ~moved
         w = unit_rows(det_einsum("kij,kj->ki", frame.white, wv1))
         right = plane_scores(frame.V, wv1[lab]) >= zv1[lab]
         s = plane_scores(rows.U, w[lab])
@@ -662,7 +737,8 @@ class ARTPlan:
         z = xp.where(xp.isfinite(zv1) & xp.isfinite(z), z, xp.nan)
         return xp.where(kept[:, None], w0, w), xp.where(kept, z0, z)
 
-    def _soft_refine(self, rows: SplitRows, w0: Array, z0: Array, progress) -> tuple[Array, Array]:
+    def _soft_refine(self, rows: SplitRows, w0: Array, z0: Array, progress,
+                     minimum: Array | None = None) -> tuple[Array, Array, Array]:  # fmt: skip
         """
         The soft search: polish each bins-search plane by projected gradient descent on the consistent soft
         objective ``J(w, z) = min_B F`` (``J_h`` in the companion) of the children's fits on
@@ -679,8 +755,11 @@ class ARTPlan:
         derivative vanished), ``soft_gradient_converged`` (even a first-order step of
         one gate width could not beat the margin), ``soft_line_search_stalled`` (no trial
         qualified otherwise), ``soft_nonfinite`` (objective or gap not finite) or
-        ``soft_iteration_limit``. Keep the last feasible accepted plane, starting with the
-        binned cut. A child may have fewer than p rows until top-up, so there is no hard refit.
+        ``soft_iteration_limit``. Keep the last feasible accepted plane (both sides at least
+        ``minimum`` rows, by default ``minimum_side``), starting with the binned cut, and return
+        whether each node kept a step. A child may have fewer than p rows until top-up, so there is
+        no hard refit. On the affine proxy the plane feature's length is the node's spread along
+        the start plane, held for the whole search so the objective stays one function of ``(w, z)``.
         """
         s_cfg = self.settings
         delta = s_cfg.soft_weight_floor
@@ -701,15 +780,16 @@ class ARTPlan:
         else:
             T = s_cfg.soft_temperature * xp.sqrt(xp.maximum(var, resolution**2))
         active = ok0.copy()
-
-        def gate(w_, z_):
-            return soft_gates(rows, w_, z_, T, delta)
+        if rows.spread is not None:
+            rows = copy.copy(rows)
+            rows.scale = rows.spread_along(w0)
 
         reasons = ("soft_nonfinite", "soft_gate_saturated", "soft_gradient_converged", "soft_line_search_stalled")
         stops = xp.zeros(len(reasons), dtype=xp.uint64)  # summed on the device, read once at the end
-        minimum = self.minimum_side(rows.counts)
+        if minimum is None:
+            minimum = self.minimum_side(rows.counts)
         last_w, last_z = w0, z0
-        fallback = xp.zeros_like(active)
+        fallback, moved = xp.zeros_like(active), xp.zeros_like(active)
         for it in range(s_cfg.soft_iters + 1):
             if not bool(xp.any(active)):
                 break
@@ -720,6 +800,7 @@ class ARTPlan:
                 count = rows.reduce(right.astype(xp.float64))
                 feasible = xp.isfinite(z) & (xp.minimum(count, n - count) >= minimum)
                 keep = active & feasible
+                moved = moved | keep
                 last_w = xp.where(keep[:, None], w, last_w)
                 last_z = xp.where(keep, z, last_z)
                 fallback = xp.where(active, ~feasible, fallback)
@@ -727,11 +808,12 @@ class ARTPlan:
                 break
             if progress is not None and it % 4 == 3:
                 progress()
-            J, g_w, g_z, rL, rR, pen, gap, sp_sum = soft_objective(rows, w, z, T, delta)
+            obj = soft_objective(rows, w, z, T, delta)
             if IS_CUPY_BACKEND:  # fused step: w, z, active and stops updated in place, no host reads
-                soft_step(rows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, 12)
+                soft_step(rows, w, z, obj, T, n, delta, active, stops, 12)
                 continue
-            g_w = g_w - xp.sum(g_w * w, axis=1, keepdims=True) * w  # tangent to |w| = 1
+            J, g_z, gap, sp_sum = obj.J, obj.g_z, obj.gap, obj.sp_sum
+            g_w = obj.g_w - xp.sum(obj.g_w * w, axis=1, keepdims=True) * w  # tangent to |w| = 1
             gn2 = xp.sum(g_w**2, axis=1) + g_z**2
             alpha = T / xp.sqrt(xp.maximum(gn2, 1e-300))  # a first trial moves the gate about one width
             margin = gap + 64 * eps * (xp.abs(J) + 1e-300)
@@ -742,8 +824,7 @@ class ARTPlan:
                     break  # every node has stepped; further halvings could not accept anything
                 w_t = unit_rows(w - alpha[:, None] * g_w)
                 z_t = z - alpha * g_z
-                WLt, WRt, _ = gate(w_t, z_t)
-                Ft = (rows.reduce(WLt * rL + WRt * rR) + pen) / n
+                Ft = frozen_loss(rows, obj, w_t, z_t, T, delta)
                 accept = active & finite & ~taken & (Ft <= J - 1e-4 * alpha * gn2) & (J - Ft > margin)
                 w = xp.where(accept[:, None], w_t, w)
                 z = xp.where(accept, z_t, z)
@@ -763,4 +844,4 @@ class ARTPlan:
         # Snap to the first right-side score without changing the selected partition.
         s = plane_scores(rows.U, last_w[lab])
         z_h = -reduce_max_1d(xp.where(s >= last_z[lab], -s, -xp.inf), rows.starts)
-        return last_w, xp.where(ok0, z_h, z0)
+        return last_w, xp.where(ok0, z_h, z0), moved

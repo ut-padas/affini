@@ -232,6 +232,63 @@ def test_soft_objective_gradient_matches_finite_differences():
     np.testing.assert_allclose([*host(g_w)[0], float(host(g_z)[0])], fd, rtol=1e-5, atol=1e-9)
 
 
+def _plane_feature_rows(rng, n=80):
+    """One node with a crease across ``u_0 = 0.4`` and a bowl along ``u_1``, its fits seeing the plane feature."""
+    from src.art import SplitRows
+
+    U = xp.asarray(rng.random((n, 2)))
+    Uh = host(U)
+    Y = xp.asarray((np.abs(Uh[:, 0] - 0.4) + 0.5 * Uh[:, 1] ** 2 + 0.05 * rng.standard_normal(n))[:, None])
+    Phi = xp.concatenate([U, xp.ones((n, 1))], axis=1)
+    return SplitRows(U, Y, Phi, xp.zeros(n, dtype=xp.int64), xp.asarray([n]), center=xp.mean(U, axis=0)[None, :])
+
+
+def test_plane_feature_objective_gradient_matches_finite_differences():
+    """With the plane feature, the envelope gradient carries the feature's own derivative too."""
+    from src.art import soft_objective
+
+    rows = _plane_feature_rows(np.random.default_rng(1))
+    w, z, T = xp.asarray([[0.8, 0.6]]), xp.asarray([0.45]), xp.asarray([0.08])
+    _, g_w, g_z, *_ = soft_objective(rows, w, z, T, 1e-3)
+    h = 1e-6
+    fd = []
+    for i in range(3):
+        e = np.zeros(3)
+        e[i] = h
+        e = xp.asarray(e)
+        Jp = soft_objective(rows, w + e[None, :2], z + e[2], T, 1e-3).J
+        Jm = soft_objective(rows, w - e[None, :2], z - e[2], T, 1e-3).J
+        fd.append(float((Jp - Jm)[0]) / (2 * h))
+    np.testing.assert_allclose([*host(g_w)[0], float(host(g_z)[0])], fd, rtol=1e-5, atol=1e-9)
+    frozen, _, _ = rows.at_plane(w)  # the same features held fixed: the gate derivative alone differs
+    frozen.center = None
+    g_fixed = soft_objective(frozen, w, z, T, 1e-3).g_w
+    assert float(xp.max(xp.abs(g_fixed - g_w))) > 1e-3 * float(xp.max(xp.abs(g_w)))
+
+
+def test_frozen_loss_moves_the_plane_feature_with_the_childrens_coefficients_held():
+    """At a trial plane, the frozen loss is the soft loss of the start plane's coefficients on the trial's features and gates."""
+    from src.art import frozen_loss, soft_objective
+    from src.art.split_search import soft_gates
+    from src.numerics import det_einsum
+
+    rows = _plane_feature_rows(np.random.default_rng(2))
+    w, z, T, delta = xp.asarray([[0.8, 0.6]]), xp.asarray([0.45]), xp.asarray([0.08]), 1e-3
+    obj = soft_objective(rows, w, z, T, delta)
+    np.testing.assert_allclose(host(frozen_loss(rows, obj, w, z, T, delta)), host(obj.J), rtol=1e-12)
+    w_t, z_t = xp.asarray([[0.6, 0.8]]), xp.asarray([0.5])
+    start, _, _ = rows.at_plane(w)
+    trial, _, _ = rows.at_plane(w_t)
+    WL, WR, _ = soft_gates(start, w, z, T, delta)
+    WLt, WRt, _ = soft_gates(trial, w_t, z_t, T, delta)
+    F = 0.0
+    for W, Wt in ((WL, WLt), (WR, WRt)):
+        beta = start.solve(*start.gram(W))
+        E = trial.Y - det_einsum("np,npf->nf", trial.Phi, beta[trial.labels])
+        F = F + trial.reduce(Wt * xp.sum(E**2, axis=1)) + start.lam * xp.sum(beta**2)
+    np.testing.assert_allclose(host(frozen_loss(rows, obj, w_t, z_t, T, delta)), host(F / 80), rtol=1e-10)
+
+
 def test_sigmoid_is_stable_at_extreme_arguments():
     from src.art import sigmoid
 
@@ -251,7 +308,7 @@ def test_soft_refinement_finds_the_step_across_the_other_axis():
     rows = _rows(np.random.default_rng(2))
     w0, z0 = xp.asarray([[0.0, 1.0]]), xp.asarray([0.5])  # a poor incumbent: the wrong axis
     sse0, _ = hard_sse(rows, w0, z0, plan.n_coefficients)
-    w, z = plan._soft_refine(rows, w0, z0, None)
+    w, z, _ = plan._soft_refine(rows, w0, z0, None)
     sse, ok = hard_sse(rows, w, z, plan.n_coefficients)
     assert bool(ok[0]) and float(sse[0]) <= float(sse0[0])
     reasons = ("soft_gradient_converged", "soft_line_search_stalled", "soft_gate_saturated",
@@ -259,15 +316,16 @@ def test_soft_refinement_finds_the_step_across_the_other_axis():
     assert sum(plan.counters[r] for r in reasons) == 1  # one termination reason per refined node
 
 
-@pytest.mark.parametrize("fraction,points,steps,expected,fallback", [
-    (0.05, 1, 0, 5, 0),  # no steps
-    (0.05, 1, 2, 1, 0),  # fewer than p points, still feasible
-    (0.05, 1, 3, 1, 1),  # an empty child, recover step two
-    (0.11, 1, 2, 3, 1),  # ceil(1.1) = 2, recover step one
-    (0.05, 4, 2, 5, 1),  # only the initial plane qualifies
-    (0.11, 1, 5, 3, 0),  # leave and re-enter feasibility
+@pytest.mark.parametrize("fraction,points,steps,expected,fallback,minimum", [
+    (0.05, 1, 0, 5, 0, None),  # no steps
+    (0.05, 1, 2, 1, 0, None),  # fewer than p points, still feasible
+    (0.05, 1, 3, 1, 1, None),  # an empty child, recover step two
+    (0.11, 1, 2, 3, 1, None),  # ceil(1.1) = 2, recover step one
+    (0.05, 4, 2, 5, 1, None),  # only the initial plane qualifies
+    (0.11, 1, 5, 3, 0, None),  # leave and re-enter feasibility
+    (0.05, 1, 2, 3, 1, 3),  # the affine proxy's floor of p rows per side, recover step one
 ])
-def test_last_feasible_soft_step(monkeypatch, fraction, points, steps, expected, fallback):
+def test_last_feasible_soft_step(monkeypatch, fraction, points, steps, expected, fallback, minimum):
     """Force accepted offsets 0.7, 0.9, 1.1, 0.9, 0.7 through the real line search."""
     from src.art import ARTPlan
     from src.config import TrainingConfig
@@ -282,11 +340,15 @@ def test_last_feasible_soft_step(monkeypatch, fraction, points, steps, expected,
 
     def objective(rows, w, z, *args):
         """Zero frozen residuals let each first trial pass."""
+        from src.art import SoftObjective
+
         r = xp.zeros(len(rows.U))
-        return xp.ones(1), xp.zeros_like(w), xp.array([next(directions)]), r, r, xp.zeros(1), xp.zeros(1), xp.ones(1)
+        return SoftObjective(xp.ones(1), xp.zeros_like(w), xp.array([next(directions)]), r, r, xp.zeros(1),
+                             xp.zeros(1), xp.ones(1))  # fmt: skip
 
     monkeypatch.setattr("src.art.plan.soft_objective", objective)
-    w, z = plan._soft_refine(rows, xp.asarray([[1., 0.]]), xp.asarray([0.55]), None)
+    floor = None if minimum is None else xp.asarray([minimum])
+    w, z, _ = plan._soft_refine(rows, xp.asarray([[1., 0.]]), xp.asarray([0.55]), None, floor)
     assert int(xp.sum(plane_scores(rows.U, w) >= z)) == expected
     assert plan.counters["soft_fallback"] == fallback
 
@@ -320,12 +382,12 @@ def test_bin_count_uses_actual_rows_and_leaf_degree(monkeypatch):
         return cut_sums(self, order, pos)
 
     monkeypatch.setattr(SplitRows, "cut_sums", checked)
-    _, z, _ = plan._bins_search(rows, xp.asarray([[[1., 0.]], [[1., 0.]]]), plan._search_rows(rows))
+    _, z, _ = plan._bins_search(rows, xp.asarray([[[1., 0.]], [[1., 0.]]]), plan._search_rows(rows, plan._node_frame(rows)))
     assert bool(xp.all(xp.isfinite(z)))
 
 
 def test_split_search_uses_affine_fits_from_affine_search_from_coefficients():
-    """Quadratic leaves at d = 3 have 10 coefficients: affine search rows from a threshold of 10, the leaf's below it."""
+    """Quadratic leaves at d = 3 have 10 coefficients: affine search rows on whitened points from a threshold of 10, the leaf's below it."""
     from src.art import ARTPlan
     from src.config import TrainingConfig
 
@@ -335,11 +397,99 @@ def test_split_search_uses_affine_fits_from_affine_search_from_coefficients():
                              art={"sample_multiplier": 10, "affine_search_from": start})  # fmt: skip
         plan = ARTPlan(cfg, 3, 2, Domain(np.zeros(3), np.ones(3)), Roots.build("box", 3, 1))
         quad = rows.__class__(rows.U, rows.Y, plan.model.features(rows.U), rows.labels, rows.counts)
-        search = plan._search_rows(quad)
+        frame = plan._node_frame(quad)
+        search = plan._search_rows(quad, frame)
         assert search.Phi.shape[1] == p_search
-        assert search is quad or (np.array_equal(host(search.Phi[:, :3]), host(quad.U)) and bool(xp.all(search.Phi[:, 3] == 1)))
+        assert search is quad or (np.array_equal(host(search.Phi[:, :3]), host(frame.V)) and bool(xp.all(search.Phi[:, 3] == 1)))
     with pytest.raises(ValueError, match="affine_search_from"):
         TrainingConfig(algorithm="art", domain=([0], [1]), art={"affine_search_from": 0})
+
+
+def _quadratic_plan(d=3, **art):
+    from src.art import ARTPlan
+    from src.config import TrainingConfig
+
+    cfg = TrainingConfig(atol=1e-3, algorithm="art", domain=([0] * d, [1] * d), local_model="quadratic_lsq",
+                         art={"sample_multiplier": 10, "affine_search_from": 1, **art})  # fmt: skip
+    return ARTPlan(cfg, d, 2, Domain(np.zeros(d), np.ones(d)), Roots.build("box", d, 1))
+
+
+def test_affine_proxy_screens_the_residual_of_the_nodes_leaf_fit_which_leaves_the_leaf_models_sse_unchanged():
+    """The residual is orthogonal to every quadratic feature, a pure quadratic leaves none, and any cut's hard SSE is the same."""
+    from src.art import hard_sse
+
+    rows, w, z, _ = _split_rows(np.random.default_rng(5), d=3)
+    plan = _quadratic_plan()
+    quad = rows.__class__(rows.U, rows.Y, plan.model.features(rows.U), rows.labels, rows.counts, ridge=0.0)
+    search = plan._search_rows(quad, plan._node_frame(quad))
+    assert search.Phi.shape[1] == 4
+    np.testing.assert_allclose(host(quad.cross(quad.Phi, search.Y)), 0, atol=1e-9)
+    on_residual = quad.__class__(quad.U, search.Y, quad.Phi, quad.labels, quad.counts, ridge=0.0)
+    np.testing.assert_allclose(host(hard_sse(on_residual, w, z, 10)[0]), host(hard_sse(quad, w, z, 10)[0]), rtol=1e-9)
+    U = host(rows.U)
+    bowl = quad.__class__(quad.U, xp.asarray(np.stack([1 + U[:, 0] ** 2 - U[:, 1] * U[:, 2], U[:, 1]], axis=1)),
+                          quad.Phi, quad.labels, quad.counts, ridge=0.0)  # fmt: skip
+    np.testing.assert_allclose(host(plan._search_rows(bowl, plan._node_frame(bowl)).Y), 0, atol=1e-10)
+
+
+def test_affine_proxy_screen_sends_one_cut_per_direction_to_the_leaf_models_check(monkeypatch):
+    """Without the proxy, the three best cuts all lie on the step's axis; with it, three directions are judged."""
+    import src.art.plan as plan_module
+
+    rng = np.random.default_rng(6)
+    n, d = 400, 2
+    U = rng.random((n, d))
+    Y = np.where(U[:, :1] > 0.4, 1.0, -1.0) + 0.01 * rng.standard_normal((n, 1))
+    plan = _quadratic_plan(d=d, n_screened=3)
+    from src.art import SplitRows
+
+    quad = SplitRows(xp.asarray(U), xp.asarray(Y), plan.model.features(xp.asarray(U)), xp.zeros(n, dtype=xp.int64),
+                     xp.asarray([n]))  # fmt: skip
+    bank = xp.asarray([[[1.0, 0.0], [0.0, 1.0], [0.6, 0.8], [0.8, -0.6]]])
+    judged = []
+    real = plan_module.hard_sse
+
+    def recorded(rows, w, z, minimum):
+        judged.append(tuple(np.round(host(w)[0], 6)))
+        return real(rows, w, z, minimum)
+
+    monkeypatch.setattr(plan_module, "hard_sse", recorded)
+    w, _, sse = plan._bins_search(quad, bank, plan._search_rows(quad, plan._node_frame(quad)))
+    assert len(set(judged)) == 3 and judged[0] == (1.0, 0.0)
+    np.testing.assert_array_equal(host(w)[0], [1.0, 0.0])
+    judged.clear()
+    plan._bins_search(quad, bank, quad)
+    assert set(judged) == {(1.0, 0.0)}
+
+
+def test_energy_direction_is_the_quartic_ridges_normal_which_the_residuals_moments_cannot_see():
+    """
+    The residual of (a^T u)^4 after the node's quadratic fit has no slope and no pHd matrix, but its energy
+    grows along a; points spread evenly in angle (a ball), since a box's corners tilt the direction.
+    """
+    rng = np.random.default_rng(7)
+    n, d = 2000, 3
+    a = np.array([0.36, 0.48, 0.8])
+    g = rng.standard_normal((n, d))
+    U = 0.5 + 0.4 * g / np.linalg.norm(g, axis=1)[:, None] * rng.random((n, 1)) ** (1 / d)
+    Y = np.stack([(U - 0.5) @ a, 0.5 * (U[:, 1] - 0.5)], axis=1) ** np.array([4, 2])
+    plan = _quadratic_plan(d=d)
+    from src.art import SplitRows
+
+    quad = SplitRows(xp.asarray(U), xp.asarray(Y), plan.model.features(xp.asarray(U)), xp.zeros(n, dtype=xp.int64),
+                     xp.asarray([n]), ridge=0.0)  # fmt: skip
+    frame = plan._node_frame(quad)
+    search = plan._search_rows(quad, frame)
+    V, R = host(frame.V), host(search.Y)
+    np.testing.assert_allclose(V.T @ R / n, 0, atol=1e-10)  # no slope
+    np.testing.assert_allclose(np.einsum("ni,nj,n->ij", V, V, R[:, 0]) / n, 0, atol=1e-10)  # no pHd matrix
+    t = host(plan._energy_direction(search, frame))[0]
+    assert abs(t @ a) > 0.99
+    lead = xp.asarray([[1.0, 0.0, 0.0]])
+    eye = xp.asarray(np.eye(3)[None])
+    bank = plan._direction_bank(quad, lead, eye, eye, xp.ones(3), xp.zeros(1, dtype=xp.uint64), frame, search)
+    assert bank.shape == (1, plan.settings.n_directions + 1, 3)
+    np.testing.assert_array_equal(host(bank[0, -1]), t)
 
 
 def test_drift_check_flags_short_chains_from_packed_seeds_and_extension_clears_it():
@@ -629,10 +779,18 @@ def _split_rows(rng, k=6, c=150, d=3, fd=2):
 
 
 @pytest.mark.skipif(not __import__("src").IS_CUPY_BACKEND, reason="the fused soft-search kernels are the GPU path")
-def test_fused_soft_objective_and_step_match_the_generic_formulas(monkeypatch):
+@pytest.mark.parametrize("plane_feature", [False, True])
+def test_fused_soft_objective_and_step_match_the_generic_formulas(monkeypatch, plane_feature):
     import src.art.split_search as split_search
 
+    def centred(rows):
+        if plane_feature:
+            rows.center = rows.reduce(rows.U) / rows.counts.astype(xp.float64)[:, None]
+            rows.scale = xp.linspace(0.2, 0.7, int(rows.counts.shape[0]))  # the plane feature's length per node
+        return rows
+
     rows, w, z, T = _split_rows(np.random.default_rng(3))
+    rows = centred(rows)
     fused = split_search.soft_objective(rows, w, z, T, 1e-6)
     monkeypatch.setattr(split_search, "IS_CUPY_BACKEND", False)  # the generic xp formulas, on the same GPU arrays
 
@@ -642,17 +800,23 @@ def test_fused_soft_objective_and_step_match_the_generic_formulas(monkeypatch):
         return delta + (1 - 2 * delta) * sm, delta + (1 - 2 * delta) * sp, sp * sm
 
     monkeypatch.setattr(split_search, "soft_gates", xp_gates)
-    generic = split_search.soft_objective(_split_rows(np.random.default_rng(3))[0], w, z, T, 1e-6)
+    generic = split_search.soft_objective(centred(_split_rows(np.random.default_rng(3))[0]), w, z, T, 1e-6)
     for name, f, g in zip(("J", "g_w", "g_z", "rL", "rR", "pen"), fused[:6], generic[:6], strict=True):
         np.testing.assert_allclose(host(f), host(g), rtol=1e-11, atol=1e-14, err_msg=name)
+    assert (fused.e is None) == (generic.e is None) == (not plane_feature)
+    if plane_feature:
+        for name in ("score", "scale", "e", "b"):
+            f, g = host(getattr(fused, name)), host(getattr(generic, name))
+            # e's rows are inner products that cancel to near zero, so their rounding follows the array's size
+            np.testing.assert_allclose(f, g, rtol=1e-11, atol=1e-11 * np.abs(g).max(), err_msg=name)
     np.testing.assert_allclose(host(fused[7]), host(generic[7]), rtol=1e-12)
     # gap is the inner solves' rounding-level suboptimality: compare magnitudes only
     assert float(xp.max(xp.abs(fused[6]))) < 1e-20 and float(xp.max(xp.abs(generic[6]))) < 1e-20
     monkeypatch.setattr(split_search, "IS_CUPY_BACKEND", True)
-    J, g_w, g_z, rL, rR, pen, gap, sp_sum = fused
+    J, g_w, g_z, rL, rR, pen, gap, sp_sum, *_ = fused
     n = rows.counts.astype(xp.float64)
     w_f, z_f, active, stops = w.copy(), z.copy(), xp.ones(w.shape[0], dtype=bool), xp.zeros(4, dtype=xp.uint64)
-    split_search.soft_step(rows, w_f, z_f, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, 1e-6, active, stops, 12)
+    split_search.soft_step(rows, w_f, z_f, fused, T, n, 1e-6, active, stops, 12)
     # the sequential halving loop of the CPU path on the same inputs
     g = g_w - xp.sum(g_w * w, axis=1, keepdims=True) * w
     gn2 = xp.sum(g**2, axis=1) + g_z**2
@@ -661,8 +825,9 @@ def test_fused_soft_objective_and_step_match_the_generic_formulas(monkeypatch):
     ws, zs, taken = w.copy(), z.copy(), xp.zeros(w.shape[0], dtype=bool)
     for _ in range(12):
         w_t, z_t = split_search.unit_rows(ws - alpha[:, None] * g), zs - alpha * g_z
-        WL, WR, _ = split_search.soft_gates(rows, w_t, z_t, T, 1e-6)
-        Ft = (rows.reduce(WL * rL + WR * rR) + pen) / n
+        monkeypatch.setattr(split_search, "IS_CUPY_BACKEND", False)
+        Ft = split_search.frozen_loss(rows, fused, w_t, z_t, T, 1e-6)
+        monkeypatch.setattr(split_search, "IS_CUPY_BACKEND", True)
         acc = ~taken & (Ft <= J - 1e-4 * alpha * gn2) & (J - Ft > margin)
         ws, zs, taken, alpha = xp.where(acc[:, None], w_t, ws), xp.where(acc, z_t, zs), taken | acc, alpha * 0.5
     np.testing.assert_array_equal(host(active), host(taken))
@@ -789,13 +954,13 @@ def test_whitened_soft_search_is_affine_invariant_and_its_cut_reproduces_the_whi
     seen = {}
     soft = plan._soft_refine
 
-    def recorded(r, w, z, progress):
-        seen["v"] = soft(r, w, z, progress)
+    def recorded(r, w, z, progress, minimum):
+        seen["v"] = soft(r, w, z, progress, minimum)
         return seen["v"]
 
     plan._soft_refine = recorded
     w, z = map(host, plan._whitened_soft_refine(rows, xp.asarray(w0), xp.asarray(z0), frame, None))
-    wv, zv = map(host, seen["v"])
+    wv, zv = map(host, seen["v"][:2])
     right = np.sum(U * w[lab], axis=1) >= z[lab]
     np.testing.assert_array_equal(right, np.sum(host(frame.V) * wv[lab], axis=1) >= zv[lab])
     assert not np.allclose(w, w0)  # every node moved, so the cut is the mapped plane's
@@ -869,7 +1034,7 @@ def test_slope_moment_direction_is_the_affine_fit_gradient_of_the_steepest_outpu
     keys = xp.arange(k, dtype=xp.uint64)
     lead = xp.asarray(np.tile([[1.0, 0.0, 0.0]], (k, 1)))
     eye = xp.asarray(np.tile(np.eye(3), (k, 1, 1)))
-    bank = plan._direction_bank(rows, lead, eye, eye, xp.ones(3), keys, frame)
+    bank = plan._direction_bank(rows, lead, eye, eye, xp.ones(3), keys, frame, rows)
     assert bank.shape == (k, plan.settings.n_directions + 2, 3)
     np.testing.assert_array_equal(host(bank[:, -2]), phd)
     np.testing.assert_array_equal(host(bank[:, -1]), slope)
@@ -899,3 +1064,56 @@ def test_invalid_whitening_and_moment_settings(options, message):
 
     with pytest.raises(ValueError, match=message):
         ARTSettings(**options)
+
+
+def test_hard_sse_is_infinite_where_a_childs_fit_is_not_finite():
+    """A one-row child without a ridge has NaN coefficients; its infinite SSE loses to any finite one, in either order."""
+    from src.art import SplitRows, hard_sse
+
+    u = np.linspace(0.0, 1.0, 11)[:, None]
+    rows = SplitRows(xp.asarray(u), xp.asarray(np.abs(u - 0.5)), xp.asarray(np.hstack([u, np.ones_like(u)])),
+                     xp.zeros(11, dtype=xp.int64), xp.asarray([11]), ridge=0.0)  # fmt: skip
+    w = xp.asarray([[1.0]])
+    thin, ok = hard_sse(rows, w, xp.asarray([0.05]), 1)  # one row on the left
+    assert bool(ok[0]) and float(thin[0]) == np.inf
+    even, _ = hard_sse(rows, w, xp.asarray([0.45]), 1)
+    assert np.isfinite(float(even[0]))
+    for first, second in ((thin, even), (even, thin)):
+        assert float(xp.minimum(first, second)[0]) == float(even[0])
+
+
+def test_whitened_soft_search_keeps_a_move_of_the_offset_alone():
+    """A 1-D node's search can only move its cut; the moved cut is kept, closer to the kink of max(u - 0.7, 0)."""
+    from src.art import SplitRows
+
+    u = np.linspace(0.0, 1.0, 101)[:, None]
+    y = np.maximum(u - 0.7, 0.0)
+    rows = SplitRows(xp.asarray(u), xp.asarray(np.hstack([y, y])), xp.asarray(np.hstack([u, np.ones_like(u)])),
+                     xp.zeros(101, dtype=xp.int64), xp.asarray([101]))  # fmt: skip
+    plan = _whitened_plan(d=1, moment_directions=False)
+    w, z = map(host, plan._whitened_soft_refine(rows, xp.asarray([[1.0]]), xp.asarray([0.5]), plan._node_frame(rows), None))
+    assert w[0, 0] == 1.0 and 0.55 < z[0] < 0.8
+
+
+def test_affine_proxy_screen_does_not_depend_on_the_nodes_scale():
+    """A node shrunk by 1e-3 has the same whitened points and plane feature, so the proxy ranks its cuts the same."""
+    from src.art import ARTPlan, SplitRows, hard_sse
+    from src.config import TrainingConfig
+
+    rng = np.random.default_rng(5)
+    a = np.array([0.6, -0.48, 0.64])
+    U = rng.uniform(0, 1, (600, 3))
+    Y = np.stack([np.abs(U @ a - 0.4), (U @ a - 0.4) ** 4], axis=1)
+    cfg = TrainingConfig(atol=1e-3, algorithm="art", domain=([0] * 3, [1] * 3), local_model="quadratic_lsq",
+                         art={"sample_multiplier": 10, "affine_search_from": 10})  # fmt: skip
+    plan = ARTPlan(cfg, 3, 2, Domain(np.zeros(3), np.ones(3)), Roots.build("box", 3, 1))
+    Phi = plan.model.features(xp.asarray(U - U.mean(axis=0)))  # the leaf features of both nodes, so both residuals agree
+    w = xp.asarray(a[None, :] / np.linalg.norm(a))
+    sse = []
+    for points in (U, 0.5 + 1e-3 * (U - 0.5)):
+        quad = SplitRows(xp.asarray(points), xp.asarray(Y), Phi, xp.zeros(600, dtype=xp.int64), xp.asarray([600]))
+        search = plan._search_rows(quad, plan._node_frame(quad))
+        fits, _, _ = search.at_plane(w)
+        mid = float(xp.median(plane_scores(quad.U, w[quad.labels])))
+        sse.append(float(hard_sse(fits, w, xp.asarray([mid]), 10)[0][0]))
+    np.testing.assert_allclose(sse[1], sse[0], rtol=1e-6)

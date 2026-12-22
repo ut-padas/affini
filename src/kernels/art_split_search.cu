@@ -49,14 +49,20 @@ __device__ double trial_plane(const double* w, const double* g, double z, double
     return (isfinite(norm) && norm > 0) ? 1.0 / norm : nan("");
 }
 
-// out[i, m] = W_L r_L + W_R r_R at trial m's plane for row i; M trials. One thread per row:
-// w_t^T u = inv_m (w^T u - a_m g^T u), so the two dot products are formed once, not per trial.
+// out[i, m] = W_L r_L + W_R r_R at trial m's plane for row i; M trials (frozen_loss in
+// src/art/split_search.py). One thread per row: w_t^T u = inv_m (w^T u - a_m g^T u), so the two
+// dot products are formed once, not per trial. With quad (a plane feature q = ((u - c)^T w / s)^2,
+// s the node's fixed scale), each child's frozen residual follows the feature: r - 2 dq e + dq^2 b
+// with dq = q_t - q, from the row's e (N, 2) and its node's b (K, 2); center, scale, e and b are
+// not read otherwise.
 extern "C" __global__ void soft_trial_terms(const double* U, const long long* lab, const double* w,
                                             const double* g_w, const double* inv_t, const double* z_t,
                                             const double* alpha, const double* T, double delta,
                                             const double* rL, const double* rR, const unsigned char* active,
                                             const unsigned char* finite, const unsigned char* stepped,
-                                            double* out, long long N, int d, int M, int m0, int Mt) {
+                                            double* out, long long N, int d, int M, int m0, int Mt,
+                                            const double* center, const double* scale, const double* e,
+                                            const double* b, int quad) {
     long long i = (long long)blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= N) return;
     long long k = lab[i];
@@ -68,22 +74,40 @@ extern "C" __global__ void soft_trial_terms(const double* U, const long long* la
         return;
     }
     const double *wk = w + k * d, *gk = g_w + k * d, *u = U + i * d;
-    // 1. The row's two projections, shared by all trials (each trial plane is w - a g, rescaled).
-    double uw = 0.0, ug = 0.0;
+    // 1. The row's projections, shared by all trials (each trial plane is w - a g, rescaled):
+    //    on u for the gate, and on u - c for the plane feature.
+    double uw = 0.0, ug = 0.0, cw = 0.0, cg = 0.0;
     for (int j = 0; j < d; ++j) {
         uw += u[j] * wk[j];
         ug += u[j] * gk[j];
+        if (quad) {
+            double v = u[j] - center[k * d + j];
+            cw += v * wk[j];
+            cg += v * gk[j];
+        }
     }
-    // 2. Frozen-model loss integrand of every trial: the children's residuals rL, rR stay fixed
-    //    (a majorization argument), only the gates move.
+    // 2. Frozen-model loss integrand of every trial: the children's coefficients stay fixed
+    //    (a majorization argument), so only the gates and the plane feature move.
     double Tk = T[k], l = rL[i], r = rR[i];
+    double eL = 0.0, eR = 0.0, bL = 0.0, bR = 0.0;
+    if (quad) {
+        cw /= scale[k], cg /= scale[k];  // both linear in the plane: the trial's score is (cw - a cg) inv
+        eL = e[2 * i], eR = e[2 * i + 1], bL = b[2 * k], bR = b[2 * k + 1];
+    }
+    double q = cw * cw;
     for (int mm = 0; mm < Mt; ++mm) {
         int m = m0 + mm;
-        double a = ldexp(alpha[k], -m);
-        double s = ((uw - a * ug) * inv_t[k * M + m] - z_t[k * M + m]) / Tk;
-        double e = exp(-fabs(s)), big = 1.0 / (1.0 + e), small = e / (1.0 + e);
+        double a = ldexp(alpha[k], -m), inv = inv_t[k * M + m];
+        double s = ((uw - a * ug) * inv - z_t[k * M + m]) / Tk;
+        double ex = exp(-fabs(s)), big = 1.0 / (1.0 + ex), small = ex / (1.0 + ex);
         double sp = s >= 0 ? big : small, sm = -s >= 0 ? big : small;
-        o[mm] = (delta + (1 - 2 * delta) * sm) * l + (delta + (1 - 2 * delta) * sp) * r;
+        double lt = l, rt = r;
+        if (quad) {
+            double st = (cw - a * cg) * inv, dq = st * st - q;
+            lt = l - 2 * dq * eL + dq * dq * bL;
+            rt = r - 2 * dq * eR + dq * dq * bR;
+        }
+        o[mm] = (delta + (1 - 2 * delta) * sm) * lt + (delta + (1 - 2 * delta) * sp) * rt;
     }
 }
 
@@ -203,14 +227,16 @@ extern "C" __global__ void soft_residuals(const double* Phi, const double* Y, co
 }
 
 // Per-row terms summed per node for the objective and its gradient (one segmented sum of
-// all d + 3 columns instead of four reductions). By the envelope theorem only the gates
-// carry the gradient: dJ/ds_i = (r_R - r_L)(1 - 2 delta) sigma sigma' / (T n).
-// [W_L r_L + W_R r_R, a u_1 .. a u_d, a, sigma sigma'] with a = (r_R - r_L)(1 - 2 delta) sigma sigma' / (T
-// n).
+// all d + 3 columns instead of four reductions). By the envelope theorem only the explicit
+// derivatives carry the gradient: the gates', dJ/ds_i = (r_R - r_L)(1 - 2 delta) sigma sigma' / (T n),
+// and with quad the plane feature's, whose per-row factor c (soft_objective) multiplies u - center.
+// [W_L r_L + W_R r_R, a u + c (u - center), a, sigma sigma'] with a = (r_R - r_L)(1 - 2 delta) sigma
+// sigma' / (T n); c and center are not read without quad.
 extern "C" __global__ void soft_row_terms(const double* U, const long long* lab, const double* WL,
                                           const double* WR, const double* sp_sm, const double* r,
                                           const double* T, const double* n, double delta, double* out,
-                                          long long N, int d) {
+                                          long long N, int d, const double* c, const double* center,
+                                          int quad) {
     long long i = (long long)blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= N) return;
     long long k = lab[i];
@@ -218,7 +244,11 @@ extern "C" __global__ void soft_row_terms(const double* U, const long long* lab,
     double a = (rR - rL) * (1 - 2 * delta) * sp_sm[i] / T[k] / n[k];
     double* o = out + i * (d + 3);
     o[0] = WL[i] * rL + WR[i] * rR;
-    for (int j = 0; j < d; ++j) o[1 + j] = a * U[i * d + j];
+    for (int j = 0; j < d; ++j) {
+        double g = a * U[i * d + j];
+        if (quad) g += c[i] * (U[i * d + j] - center[k * d + j]);
+        o[1 + j] = g;
+    }
     o[d + 1] = a;
     o[d + 2] = sp_sm[i];
 }

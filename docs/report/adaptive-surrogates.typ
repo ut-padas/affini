@@ -1346,17 +1346,15 @@ fit and the objective use the same weights, floor and ridge.
     `soft_iters` $= #ex.art.split.soft_iters$ steps.
   - From `affine_search_from` $= #ex.art.split.affine_search_from$ leaf coefficients on (quadratic
     leaves from $d = #range(1, 200).find(d => (d + 1) * (d + 2) / 2 >= ex.art.split.affine_search_from)$),
-    both searches fit the two children with affine models $[u, 1]$. An affine model has $d + 1$
-    coefficients instead of the leaf model's $p$, so a fit costs $(d + 1)^3$ instead of $p^3$. The bins search's
-    best cuts are judged by the leaf model’s hard fits, and the leaves are
-    fitted with the leaf model. Below that size the saving is small, so the search ranks cuts by
-    the model the leaf will use.
+    both searches score planes with cheaper fits than the leaf model's, and the leaf model checks
+    what they find. @sec:proxy explains these fits. Below that size the saving is small, so the
+    search ranks cuts by the model the leaf will use.
   - `split_search="bins"` stops after the enumeration, and `"gap"` cuts along the
     Hessian-informed direction near the median without any search.
   - Two optional settings, both off by default, change the search. With
     `soft_coordinates="whitened"`, the soft search runs on each node's whitened points
     $v = Lambda^(-1\/2) E^top (u - overline(u))$, where $E Lambda E^top$ is the node's covariance,
-    and the plane it finds is mapped back to $u$. The fits keep their features in $u$, which span
+    and the plane it finds is mapped back to $u$. The leaf model's fits keep their features in $u$, which span
     the same polynomials, so whitening changes only the path of the gradient descent, which it
     preconditions. With `moment_directions=True`, the bins search gets two more candidate
     directions from the node's affine fit on $v$. The first is the eigenvector of largest
@@ -1372,6 +1370,198 @@ fit and the objective use the same weights, floor and ridge.
     the larger of $atol$ and $rtol$ times the node's largest $abs(f)$. For vector-valued $f$,
     each component is therefore weighted by how far it is from _its_ tolerance.
 ]
+
+== A cheaper search for quadratic leaves <sec:proxy>
+#let px = json("figures/proxy.json")
+// "2e-2" as 2 × 10^-2.
+#let px-pow(v) = { let (m, e) = v.split("e"); $#m times 10^#str(int(e))$ }
+#let px-p(d) = calc.quo((d + 1) * (d + 2), 2)
+
+#question[A quadratic leaf has $p = (d + 1)(d + 2) slash 2$ coefficients, #px-p(16) at $d = 16$ and
+  #px-p(64) at $d = 64$. The search fits two children for every plane it scores, and each fit costs
+  $p^3$. Can a cheaper fit choose the same plane?]
+
+The cheap fit is a _proxy_. It only has to rank planes, because the leaves are still fitted with
+the quadratic model. An affine fit has $d + 1$ coefficients, so its cost is negligible, and it is the
+natural first choice. The difficulty is that a proxy ranks planes by what _it_ cannot fit, and
+the search needs to know what the _leaf_ cannot fit. Take one node with
+$f = 4 x_2^2 + abs(x_1)$. A quadratic leaf fits the bowl $4 x_2^2$ exactly, so the only useful cut
+runs along the crease, at $x_1 = 0$. The two obvious affine proxies both miss it.
+
+#filmstrip(
+  arrows: false,
+  (panel("proxy-f"), [affine fits of $f$ prefer to cut the bowl, across $x_2$]),
+  (panel("proxy-residual"), [affine fits of the residual avoid the crease]),
+  (panel("proxy-feature"), [with the squared distance added, the proxy follows the leaf model]),
+  caption: brief([Three proxies for a quadratic leaf], [The squared error left by every cut of one
+    node, as a fraction of the error before the cut, for $f = 4 x_2^2 + abs(x_1)$ on
+    #px.profile.points points. A dot marks each proxy's favourite cut. *Left.* Fitted to $f$, the
+    affine pair leaves #px.profile.f_x2% of its error by cutting the bowl (#swatch(red) red) and
+    #px.profile.f_x1% by cutting the crease (#swatch(dark) dark). *Middle.* Fitted to the residual,
+    it leaves #px.profile.residual_at_0% at the crease, where the leaf model (#swatch(grey, shape:
+    "dash") dashed) leaves #px.profile.leaf_x1%. It prefers a cut #px.profile.residual_cut to
+    the side, which leaves the leaf model #px.profile.leaf_at_residual_cut% of its error. *Right.*
+    The library's proxy (#swatch(cyan) cyan) lies on the leaf model's curve (grey band).]),
+) <fig:proxy>
+
+*First candidate: affine fits of $f$.* Most of the affine error comes from the bowl, so the proxy cuts
+the bowl. The children contain half a bowl each, which is again a bowl, and the proxy cuts
+it again. The tree spends its leaves on curvature that a single leaf would have fitted.
+
+*Second candidate: affine fits of the residual.* The remedy is to remove what the leaf already
+fits. Let $r_i = y_i - hat(B)^top phi_i$ be the residual of the node's own quadratic fit. Nothing is
+lost by searching on $r$ instead of $y$:
+
+#lemma(title: [the residual ranks planes as the values do])[
+  Without a ridge, the leaf model's hard error $"SSE"(a, z)$ is the same for $r$ as for $y$, for every
+  plane $(a, z)$.
+] <lem:proxy-residual>
+
+#proof[
+  $y - r = hat(B)^top phi$ is itself a quadratic. If $B_k$ fits child $k$ of $y$ with some error, then
+  $B_k - hat(B)$ fits child $k$ of $r$ with the same error, and conversely. The two minima are equal.
+]
+
+The bowl is now gone, but the affine pair sees almost nothing at the crease. The crease is _even_
+across the right plane: with $t$ the distance to it, both sides rise in the same way. The quadratic
+fit has already taken the part of that rise a straight line could use.
+
+#lemma(title: [an affine pair is blind to a crease])[
+  Let $t$ be uniform on $[-1, 1]$ and $y = abs(t)$. The quadratic fit is $3/16 + 15/16 t^2$, and its
+  residual has mean square $1/192$. Cutting at $t = 0$ removes all of this error for quadratic children,
+  and only $1/16$ of it for affine children.
+] <lem:proxy-crease>
+
+#proof[
+  On $[0, 1]$ the function is $t$, which a quadratic child fits exactly. There the residual is
+  $t - 3/16 - 15/16 t^2$, and its mean is zero, because the residual is even with mean zero on
+  $[-1, 1]$. On $[0, 1]$, $"cov"(t, t^2) = "var"(t) = 1/12$, so the best slope is $1 - 15/16 = 1/16$. It
+  removes $(1/16)^2 dot 1/12 = 1/3072$, which is $1/16$ of $1/192$. The other half is its mirror image.
+]
+
+The same happens for every smooth term that is even across the right plane, such as $t^4$ or a
+wave cut at its crest. The affine pair then settles for a cut to one side, and its children need the
+same cut again.
+
+*The chosen proxy.* What the affine children lack is curvature _across the plane_. One feature
+supplies it: the squared distance $t^2$ to the plane being judged, taken through the node's mean.
+In the example of the lemma, each child is then a line plus a multiple of $t^2$, which fits the
+residual exactly.
+
+#definition(title: [the proxy])[
+  Let $overline(u)$ and $C = E Lambda E^top$ be the node's mean and covariance,
+  $v = Lambda^(-1\/2) E^top (u - overline(u))$ its whitened points, and $r$ the residual of its leaf fit. The
+  proxy scores a plane $(a, z)$ by two fits of $r$, one on each side, with the features
+  $ psi_a (u) = [ v, quad 1, quad q_a (u) ], quad q_a (u) = (a^top (u - overline(u)))^2 / (a^top C a) . $ <eq:proxy>
+] <def:proxy>
+
+The proxy has $d + 2$ coefficients instead of $p$: #(64 + 2) instead of #px-p(64) at $d = 64$. The
+feature $q_a$ belongs to the plane, so each direction of the bins search has its own, and
+the soft search moves it as it turns the plane. That adds one term to the gradient of
+@lem:gradient. With $e_(k, i)$ the residual of child $k$'s fit at point $i$, $beta_k$ its coefficient of
+$q_a$, and $s^2$ the value of $a^top C a$ at the start plane, which the search holds fixed,
+$ nabla_a J_h = (dots.h) - 4 / (n s^2) sum_i sum_(k = plus.minus 1) W_k (s_i) thin e_(k, i) thin beta_k thin
+  a^top (u_i - overline(u)) thin (u_i - overline(u)) . $
+@lem:frozen still holds, because its $F(theta', B)$ may depend on the plane through the features as
+well as through the weights.
+
+#scene(side: left, width: 42%, panel("proxy-scale"))[
+  The division by $a^top C a$ matters in small nodes. In a node of width $w$ the raw feature
+  $t^2$ is of size $w^2$, and its entry in the Gram matrix is of size $w^4$. A fixed ridge soon exceeds
+  it, and without a ridge the matrix becomes singular to rounding. The picture shrinks the
+  node of @fig:proxy and scores the right cut each time, with the ridge of `leaf_fit="tikhonov"`. The raw
+  features (#swatch(red) red) stop seeing the crease when the node has shrunk to about
+  #px-pow(px.scale.lost_at) of its size. The scaled ones (#swatch(cyan) cyan) give the same score at every size.
+]
+
+One question remains: which directions to try. The candidates that come from the slope or the
+curvature of $y$ describe mostly what the leaf fits, and on $r$ both are zero, because $r$ is
+orthogonal to every quadratic. What is left is _where_ $r$ is large. The proxy therefore adds the
+eigenvector of largest $abs(lambda)$ of
+$ 1/n sum_i (norm(r_i)^2 - overline(norm(r)^2)) v_i v_i^top , $
+the direction along which the size of the residual changes most.
+
+The proxy only proposes. The leaf model's hard error, @eq:hard with quadratic children, judges the
+best cut of each of the `n_screened` best directions. The soft search keeps only planes with at least $p$
+points on each side, so that the leaf model can judge its result too, and that result replaces the
+binned cut only if the leaf model does not find it worse.
+
+=== What it changes
+
+#let px-cell(c, k: "leaves") = if c == none { [–] } else if "cap" in c { [> #c.cap s] } else { c.at(k) }
+#figure(kind: table, caption: brief([Leaves built with each proxy], [Leaves built when the search uses
+  each proxy, and when it uses the leaf model itself (_full search_), which is the reference. Every
+  number is the median of three seeds.]), {
+  set text(8.5pt)
+  table(
+    columns: (1fr, auto, auto, auto, auto, auto, auto),
+    align: (x, y) => if x == 0 { left } else { right },
+    stroke: none, inset: (x: 5pt, y: 3pt),
+    table.header([Function], $d$, $tau$, [affine in $f$], [affine in $r$], [chosen proxy], [full search],
+      table.hline(stroke: 0.6pt)),
+    ..px.designs.map(r => ([#r.name], [#r.d], [#r.tol], ..("f", "residual", "proxy", "full").map(g => px-cell(r.at(g))))).flatten(),
+    table.hline(stroke: 0.6pt),
+  )
+}) <tab:proxy-designs>
+
+@tab:proxy-designs shows both failures. Beside a strong bowl, affine fits of $f$ build
+#px.designs.at(0).f.leaves leaves where #px.designs.at(0).full.leaves suffice. Fitting the residual repairs
+that case, but on a weak wave it needs #px.designs.at(1).residual.leaves leaves, more than the
+#px.designs.at(1).f.leaves of the first candidate, because a wave is even about its crests. The chosen
+proxy stays close to the full search on both. On the other functions it is close to it or better, except on the
+curved ridge.
+
+#[#show figure: set block(breakable: false)
+#figure(kind: table, caption: brief([The proxy against the full search in high dimensions], [The
+  chosen proxy (P) against the full search (F) from $d = 32$ on. The error is the largest over
+  20,000 uniform test points, as a multiple of the tolerance. Medians of three seeds; at $d = 64$ the proxy
+  has one seed and the full search was not run, and at $d = 50$ the full search was tried on one seed. "> 150 s" marks a run stopped at that limit.]), {
+  set text(8.5pt)
+  table(
+    columns: (1fr, auto, auto, auto, auto, auto, auto, auto, auto, auto, auto),
+    align: (x, y) => if x == 0 { left } else { right },
+    stroke: none, inset: (x: 3.6pt, y: 3pt),
+    table.header(table.cell(rowspan: 2)[Function], table.cell(rowspan: 2, $d$), table.cell(rowspan: 2, $tau$),
+      table.cell(colspan: 2, align: center)[Leaves], table.cell(colspan: 2, align: center)[Evaluations],
+      table.cell(colspan: 2, align: center)[Time (s)], table.cell(colspan: 2, align: center)[Error $slash tau$],
+      ..range(4).map(_ => ([P], [F])).flatten(), table.hline(stroke: 0.6pt)),
+    ..px.high.map(r => ([#r.name], [#r.d], [#r.tol],
+      ..("leaves", "evals", "time", "max").map(k => ("proxy", "full").map(g => {
+        let c = r.at(g)
+        if c != none and "cap" in c and k != "time" { [–] } else { px-cell(c, k: k) }
+      })).flatten())).flatten(),
+    table.hline(stroke: 0.6pt),
+  )
+}) <tab:proxy-high>]
+
+At $d = 32$ (@tab:proxy-high) the proxy builds at most #px.high_leaf_ratio times the leaves of the full search and trains
+#px.high_speed.at(0) to #px.high_speed.at(1) times faster. Both use the same number of
+evaluations per leaf, so the time comes from the search and not from $f$. At $d = 50$ the full search
+does not finish, and the proxy does.
+
+The runs of both tables use quadratic leaves, whitened soft search and `moment_directions=True`, on
+$[-1, 1]^d$ with a pointwise relative tolerance $tau$ and #px.settings.m points per coefficient, on one GH200 GPU. The
+first two functions are $cos(2 q^top x) + 1.5 + 3 norm(x_perp)^2$ and
+$1.5 + 4 (rho^top x)^2 + 0.05 cos(3 q^top x)$, with $q$ a fixed unit direction, $x_perp$ the part of $x$ orthogonal to
+it and $rho$ a direction orthogonal to $q$. On the first, $d = 6$ is below the default threshold and the proxy was
+switched on for the test. The three proxy columns are successive versions of the search, which also differ in how many
+directions the leaf model checks and in how it judges the soft search's plane. The runs of
+the chosen proxy at $d = 64$ used raw features in the bins search, which on well-conditioned nodes choose the same planes.
+
+#pitfall(title: [What the proxy does not solve])[
+  - *Curved ridges.* The proxy needs #px.curved_excess% more leaves than the full search on the curved
+    ridge. There the residual also varies as a product $t thin s$ of the distance across the plane and a
+    direction along it, and a single squared feature has no such term.
+  - *Small problems.* The proxy saves time only where $p^3$ dominates. On the weak wave at $d = 13$ it takes
+    #px.designs.at(1).proxy.time s and the full search #px.designs.at(1).full.time s.
+  - *Accuracy.* The search chooses where to cut, and the acceptance test decides when to stop. With either
+    search, the largest error on fresh points can exceed the tolerance, because a node is accepted on
+    finitely many points.
+]
+
+#takeaway[A search for quadratic leaves must ask what the leaf _cannot_ fit. Fitting the residual
+  removes what it can, the squared distance to the plane restores the curvature that a
+  cut makes available, and the leaf model has the last word.]
 
 == From a tree to an answer
 
@@ -2364,7 +2554,7 @@ code: a field of `TrainingConfig` or `ARTSettings`, an argument of `predict`, or
   [Split directions], [$n_"dir" = 6$ directions per node: the Hessian-informed one, from the Hessian estimated from function values, further eigenvectors of that Hessian, the points' principal direction and random directions], [`n_directions=6`],
   [Split search], [the soft search (@alg:search). The bins search scores up to $n_"bins" - 1$ cuts along each direction from running sums, and refits the 3 best candidates directly, each side on its own points. The soft search then takes at most 200 steps from the best candidate, and keeps the last feasible plane.], [`split_search="soft"` \ `n_bins=16` \ `n_screened=3` \ `soft_iters=200`],
   [Soft gate], [width $h$ equal to $0.1$ times the standard deviation of the node's scores, and weight floor $delta = 10^(-8)$], [`soft_temperature=0.1` \ `soft_weight_floor=1e-8`],
-  [Affine search fits], [From $p = 100$ leaf coefficients, the search ranks its cuts with affine fits, and the leaf model judges the screened binned candidates. In this study, that applies to quadratic leaves on Lorenz-96 at $d >= 20$.], [`affine_search_from=100`],
+  [Proxy search fits], [From $p = 100$ leaf coefficients, the search ranks its cuts with the proxy fits $[v, 1, (a^top (u - overline(u)))^2 \/ (a^top C a)]$ of the node's residual, with $v$ its whitened points, and the leaf model judges the screened binned candidates and the soft search's plane. In this study, that applies to quadratic leaves on Lorenz-96 at $d >= 20$.], [`affine_search_from=100`],
   [Child size], [Each side keeps at least 5% of the split rows and at least one point. The initial bins also require $p$ points per side.], [`min_side_fraction=0.05` \ `min_side_points=1`],
   [Depth], [at most 62 levels, the deepest that the locational codes allow], [`max_levels=62`],
   [Prediction], [the model of the leaf that the query is routed to], [`predict(X)`],

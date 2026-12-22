@@ -345,3 +345,54 @@ def test_training_at_d100_starts_with_the_default_leaf_capacity():
         Evaluator(f_fn=lambda x: (1 + x @ xp.asarray(a))[:, None]),
     )  # fmt: skip
     assert TrainingConfig(atol=1).max_clusters_est == 1_000_000 and model.N_src == 1
+
+
+def test_affine_proxy_search_follows_the_cubic_beside_a_strong_quadratic():
+    """
+    f = x1^3 + 4 x2^2: quadratic leaves need cuts along x1 only, which the full search finds (4 leaves). An affine
+    fit of f itself prefers to cut the quadratic term, and built 55 to 64 leaves; the proxy's fits of the residual,
+    the per-direction screen and the hard check of the soft plane keep it near the full search.
+    """
+    def cubic(x):
+        return (x[:, 0] ** 3 + 4 * x[:, 1] ** 2 + 2)[:, None]
+
+    counts = {}
+    for start in (None, 1):
+        art = ARTSettings(sample_multiplier=10, soft_temperature=0.3, soft_iters=40, min_side_points=1,
+                          soft_coordinates="whitened", moment_directions=True, affine_search_from=start)  # fmt: skip
+        s = AdaptiveSurrogate()
+        cfg = TrainingConfig(algorithm="art", atol=0.02, rtol=None, error_metric="pointwise", local_model="quadratic_lsq",
+                             domain=([-1.0] * 4, [1.0] * 4), max_levels=12, seed=0, art=art)  # fmt: skip
+        s.train(np.empty((0, 4)), cfg, Evaluator(f_fn=cubic))
+        counts[start] = s.N_src
+    assert counts[None] == 4
+    assert counts[1] <= 3 * counts[None]
+
+
+@pytest.mark.parametrize("kind,d,atol", [("bowl", 4, 0.02), ("masked", 6, 0.003)])
+def test_affine_proxy_search_turns_its_plane_feature_with_the_plane(kind, d, atol):
+    """
+    Two terms even across the plane the leaves need, under a strong quadratic: the bowl cos(2 q^T x) + 3 |(I - q q^T) x|^2
+    and a weak wave 0.05 cos(3 q^T x) beside 4 (r^T x)^2. Their residual after the node's quadratic fit has no affine
+    part, so an affine proxy cut thin slivers in the tails and built 33 and 57 leaves against the full search's 7 and
+    14; with the plane feature the proxy's children fit the curvature across the plane, as the leaves do.
+    """
+    q = xp.asarray(np.ones(d) / np.sqrt(d))
+    r = xp.asarray(np.r_[1.0, -1.0, np.zeros(d - 2)] / np.sqrt(2))
+
+    def f(x):
+        t, s = x @ q, x @ r
+        if kind == "bowl":
+            return (xp.cos(2 * t) + 1.5 + 3 * (xp.sum(x * x, axis=1) - t * t))[:, None]
+        return (1.5 + 4 * s**2 + 0.05 * xp.cos(3 * t))[:, None]
+
+    counts = {}
+    for start in (None, 1):
+        art = ARTSettings(sample_multiplier=10, soft_temperature=0.3, soft_iters=40, min_side_points=1,
+                          soft_coordinates="whitened", moment_directions=True, affine_search_from=start)  # fmt: skip
+        s = AdaptiveSurrogate()
+        cfg = TrainingConfig(algorithm="art", atol=atol, rtol=None, error_metric="pointwise", local_model="quadratic_lsq",
+                             domain=([-1.0] * d, [1.0] * d), max_levels=12, seed=0, art=art)  # fmt: skip
+        s.train(np.empty((0, d)), cfg, Evaluator(f_fn=f))
+        counts[start] = s.N_src
+    assert counts[1] <= 1.5 * counts[None]

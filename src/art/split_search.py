@@ -10,7 +10,9 @@ its offset (the plane ``(a, z)`` of the companion), ``T`` (K,) the soft gate's w
 coefficients (``B_-1``, ``B_1``), and ``WL``, ``WR`` the soft weights of the left and right
 child (``W_-1``, ``W_1``).
 """
+import copy
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 
@@ -47,6 +49,12 @@ class SplitRows:
     labels: Array  # (N,)
     counts: Array  # (K,) points per node
     ridge: float = 1e-8  # lambda as a fraction of each node's mean Gram diagonal; 0: no ridge (ARTSettings.leaf_fit)
+    # (K, d) when set: the fits of a plane w also see the plane feature (((u - center)^T w) / scale)^2 (``at_plane``)
+    center: Array | None = None
+    # (K, d, d) with spread^T spread the node's covariance, so |spread w| is its standard deviation along w;
+    # None: the points are whitened (covariance I) and a unit w has standard deviation 1
+    spread: Array | None = None
+    scale: Array | None = None  # (K,) the plane feature's length, when fixed (the soft search's start plane)
     starts: Array = field(init=False)
     lam: Array = field(init=False)  # (K,) fixed ridge per node (lambda in the companion)
     groups: list = field(init=False)  # NumPy: (node ids (g,), row ids (g, c)) per distinct count c
@@ -60,6 +68,34 @@ class SplitRows:
         if IS_CUPY_BACKEND:  # the kernels index with int64 labels; the chunk layout is shared by every sum
             self.labels = self.labels.astype(xp.int64, copy=False)
             self._layout = segment_layout(self.starts, self.counts)
+
+    def at_plane(self, w: Array) -> tuple["SplitRows", Array, Array]:
+        """
+        These rows with the plane feature of ``w`` (K, d) appended to their features, the scaled
+        scores ``(u - center)^T w / scale`` it squares, and ``scale`` (K,). The feature is the
+        squared distance to the plane through ``center`` (the node's mean), so it turns with the
+        plane: a fit of ``[affine, ((u - center)^T w / scale)^2]`` sees curvature across the plane
+        the search is moving, which is what a cut along it would separate. ``scale`` is the node's
+        standard deviation along ``w`` (``spread_along``) unless fixed, which makes the feature
+        about as large as the whitened affine features at any depth and any aspect of the node: a
+        raw square of a node of width ``sigma`` scales as ``sigma^4``, which the ridge ``lam`` of the
+        affine features swamps and which leaves the Gram singular to rounding without a ridge.
+        Only the features change: the points, outputs, node layout and ``lam`` are shared, so with
+        a fixed ``scale`` the objective is one polynomial function of the plane.
+        """
+        scale = self.scale if self.scale is not None else self.spread_along(w)
+        score = plane_scores(self.U - self.center[self.labels], w[self.labels]) / scale[self.labels]
+        out = copy.copy(self)
+        out.Phi = xp.concatenate([self.Phi, (score**2)[:, None]], axis=1)
+        out._blocks = {id(out.Phi): [out.Phi[rows] for _, rows in self.groups], id(self.Y): self._blocks[id(self.Y)]}
+        return out, score, scale
+
+    def spread_along(self, w: Array) -> Array:
+        """(K,) each node's standard deviation of ``u^T w`` (1 for whitened points), 1 where it is not finite and positive."""
+        if self.spread is None:
+            return xp.ones(int(w.shape[0]))
+        s = xp.sqrt(xp.sum(det_einsum("kij,kj->ki", self.spread, w) ** 2, axis=1))
+        return xp.where(xp.isfinite(s) & (s > 0), s, 1.0)
 
     def reduce(self, a: Array) -> Array:
         """Per-node sums of the rows of ``a`` (N, ...)."""
@@ -147,6 +183,8 @@ def hard_sse(rows: SplitRows, w: Array, z: Array, min_side: int | Array) -> tupl
     objective ``SSE(a, z)`` of the companion), each refit on its own rows (both Grams formed directly, no complementary
     subtraction), and whether both sides keep ``min_side`` points. Used to rank final
     candidates: the prefix-statistic SSE is only a screen (it cancels badly near a good fit).
+    The SSE is infinite where a side is short or its fit is not finite (a singular Gram without a
+    ridge), so a plane that cannot be judged never wins a comparison: a NaN would lose every one.
     """
     side = plane_scores(rows.U, w[rows.labels]) >= z[rows.labels]
     right = side.astype(xp.float64)
@@ -158,7 +196,7 @@ def hard_sse(rows: SplitRows, w: Array, z: Array, min_side: int | Array) -> tupl
         beta = rows.solve(G, B)  # (K, p, fd)
         res = rows.Y - det_einsum("np,npf->nf", rows.Phi, beta[rows.labels])
         sse = sse + rows.reduce(mask * xp.sum(res**2, axis=1))
-    return xp.where(ok, sse, xp.inf), ok
+    return xp.where(ok & xp.isfinite(sse), sse, xp.inf), ok
 
 
 def segment_sum(a: Array, starts: Array) -> Array:
@@ -280,20 +318,23 @@ def _split_kernel(name: str, n_threads: int, *args) -> None:
         _SPLIT_MODULE.get_function(name)(((n_threads + 255) // 256,), (256,), args)
 
 
-def soft_step(rows: SplitRows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n, delta, active, stops, trials: int):
+def soft_step(rows: SplitRows, w, z, obj: "SoftObjective", T, n, delta, active, stops, trials: int):
     """
     One soft-search descent step on the GPU: ``soft_node_prep`` projects the gradient and sets
     ``alpha = T / |g|``; then, for the first four halvings ``alpha 2^-m`` and again for the rest
     (m < ``trials``, only for nodes still waiting), ``soft_trial_terms`` and a segmented sum
-    evaluate the frozen loss of every trial at once, and ``soft_node_select`` lets each node
-    take its first trial that passes
-    the Armijo and margin tests, which is the step the sequential halving loop on the CPU
-    takes, and count why the others stopped. Updates ``w``, ``z``, ``active`` and ``stops``
-    in place with no host synchronization.
+    evaluate the frozen loss (``frozen_loss``) of every trial at once, and ``soft_node_select``
+    lets each node take its first trial that passes the Armijo and margin tests, which is the
+    step the sequential halving loop on the CPU takes, and count why the others stopped.
+    Updates ``w``, ``z``, ``active`` and ``stops`` in place with no host synchronization.
     """
     k, d = w.shape
     N = int(rows.U.shape[0])
-    g_w = xp.ascontiguousarray(g_w)  # projected in place, then read by the selection
+    J, g_z, gap, pen, sp_sum = obj.J, obj.g_z, obj.gap, obj.pen, obj.sp_sum
+    g_w = xp.ascontiguousarray(obj.g_w)  # projected in place, then read by the selection
+    # With fixed features the plane-feature arrays are never read: any double arrays stand in.
+    quad = obj.score is not None
+    e, b, center, scale = (obj.e, obj.b, rows.center, obj.scale) if quad else (obj.rL, obj.pen, w, obj.pen)
     gn2, alpha, margin = xp.empty(k), xp.empty(k), xp.empty(k)
     finite = xp.empty(k, dtype=xp.bool_)
     inv_t, z_t = xp.empty((k, trials)), xp.empty((k, trials))
@@ -306,32 +347,65 @@ def soft_step(rows: SplitRows, w, z, g_w, g_z, J, gap, pen, rL, rR, sp_sum, T, n
     for gi, (m0, mt) in enumerate(groups):
         terms = xp.empty((N, mt))
         _split_kernel("soft_trial_terms", N, rows.U, rows.labels, w, g_w, inv_t, z_t, alpha, T, np.float64(delta),
-                     rL, rR, active, finite, stepped, terms, np.int64(N), np.int32(d), np.int32(trials),
-                     np.int32(m0), np.int32(mt))  # fmt: skip
+                     obj.rL, obj.rR, active, finite, stepped, terms, np.int64(N), np.int32(d), np.int32(trials),
+                     np.int32(m0), np.int32(mt), center, scale, e, b, np.int32(quad))  # fmt: skip
         S = rows.reduce(terms)  # (k, mt)
         _split_kernel("soft_node_select", k, w, z, g_w, inv_t, z_t, S, pen, n, J, gn2, alpha, margin, finite,
                      sp_sum, T, active, stepped, stops, np.int32(k), np.int32(d), np.int32(trials), np.int32(m0),
                      np.int32(mt), np.int32(int(gi == len(groups) - 1)))  # fmt: skip
 
 
-def soft_objective(rows: SplitRows, w: Array, z: Array, T: Array, delta: float):
+class SoftObjective(NamedTuple):
+    """
+    ``soft_objective`` at each node's plane: ``J`` (K,), its gradient ``g_w`` (K, d) and
+    ``g_z`` (K,), and what the line search's frozen trials need: both children's squared
+    residuals ``rL``, ``rR`` (N,), the ridge penalty ``pen`` (K,), the inner solves'
+    suboptimality estimate ``gap`` (K,) and each node's sum of ``sigma(s) sigma(-s)``
+    ``sp_sum`` (K,). With a plane feature (``SplitRows.center``), a trial plane moves the
+    feature by ``dq = q_t - q`` on each row and a child's frozen residual ``|E - dq beta_q|^2``
+    is ``r - 2 dq e + dq^2 b``: ``score`` (N,) is ``(u - center)^T w / scale``, ``scale`` (K,)
+    the feature's fixed length, ``e`` (N, 2) each row's ``<E, beta_q>`` and ``b`` (K, 2) each
+    node's ``|beta_q|^2`` (left, right), with ``beta_q`` the feature's coefficients. All four are
+    None with fixed features.
+    """
+
+    J: Array
+    g_w: Array
+    g_z: Array
+    rL: Array  # noqa: N815 - the kernels' and formulas' names
+    rR: Array  # noqa: N815
+    pen: Array
+    gap: Array
+    sp_sum: Array
+    score: Array | None = None
+    scale: Array | None = None
+    e: Array | None = None
+    b: Array | None = None
+
+
+def soft_objective(rows: SplitRows, w: Array, z: Array, T: Array, delta: float) -> SoftObjective:
     """
     The consistent soft objective ``J = min_B F`` per node (``J_h`` in the companion) and its
-    gradient in ``(w, z)``
-    (not yet projected to ``|w| = 1``). With ``B`` at its minimizer, the envelope theorem
-    leaves only the gate derivative: ``dJ/ds_i = (r_R,i - r_L,i) (1 - 2 delta) sigma sigma' / n``.
-    Also returns the frozen residuals and penalty (for line-search trials), the inner
-    solves' suboptimality estimate ``sum_s tr(R^T H^-1 R) / n`` and each node's sum of
-    ``sigma(s) sigma(-s)``. ``R = Phi^T W (Y - Phi B) - lam B`` is formed from the data
-    residual, not as ``Phi^T W Y - (H + lam I) B`` from the sums, which cancels to rounding
-    noise near a fit.
+    gradient in ``(w, z)`` (not yet projected to ``|w| = 1``). With ``B`` at its minimizer, the
+    envelope theorem leaves only the explicit derivatives: through the gates,
+    ``dJ/ds_i = (r_R,i - r_L,i) (1 - 2 delta) sigma sigma' / n``, and with a plane feature
+    ``q_i = ((u_i - center)^T w / scale)^2`` also through the features, ``dJ/dq_i = -2 (W_L
+    <E_L,i, beta_Lq> + W_R <E_R,i, beta_Rq>) / n`` with ``dq_i/dw = 2 (u_i - center)^T w (u_i -
+    center) / scale^2``. ``scale`` must be fixed (``SplitRows.scale``, or 1 for whitened points):
+    a scale that followed ``w`` would add its own derivative.
+    The suboptimality estimate is ``sum_s tr(R^T H^-1 R) / n`` with ``R = Phi^T W (Y - Phi B) -
+    lam B`` formed from the data residual, not as ``Phi^T W Y - (H + lam I) B`` from the sums,
+    which cancels to rounding noise near a fit.
     """
     if IS_CUPY_BACKEND:
         return _soft_objective_fused(rows, w, z, T, delta)
+    score = scale = None
+    if rows.center is not None:
+        rows, score, scale = rows.at_plane(w)
     n = rows.counts.astype(xp.float64)
     lab = rows.labels
     WL, WR, sp_sm = soft_gates(rows, w, z, T, delta)
-    res, pen, gap = [], 0.0, 0.0
+    res, pen, gap, e, b = [], 0.0, 0.0, [], []
     for Wt in (WL, WR):
         H, Bs = rows.gram(Wt)
         beta = rows.solve(H, Bs)
@@ -340,18 +414,47 @@ def soft_objective(rows: SplitRows, w: Array, z: Array, T: Array, delta: float):
         pen = pen + rows.lam * xp.sum(beta**2, axis=(1, 2))
         R = rows.cross(rows.Phi, E, Wt) - rows.lam[:, None, None] * beta
         gap = gap + xp.sum(R * rows.solve(H, R), axis=(1, 2)) / n
+        if score is not None:  # the plane feature is the last column
+            e.append(xp.sum(E * beta[lab, -1], axis=1))
+            b.append(xp.sum(beta[:, -1] ** 2, axis=1))
     rL, rR = res
     J = (rows.reduce(WL * rL + WR * rR) + pen) / n
     a = (rR - rL) * (1 - 2 * delta) * sp_sm / T[lab] / n[lab]
-    return J, rows.reduce(a[:, None] * rows.U), -rows.reduce(a), rL, rR, pen, gap, rows.reduce(sp_sm)
+    G = a[:, None] * rows.U
+    if score is not None:
+        e, b = xp.stack(e, axis=1), xp.stack(b, axis=1)
+        c = -4 * (WL * e[:, 0] + WR * e[:, 1]) * score / scale[lab] / n[lab]
+        G = G + c[:, None] * (rows.U - rows.center[lab])
+    else:
+        e = b = None
+    return SoftObjective(J, rows.reduce(G), -rows.reduce(a), rL, rR, pen, gap, rows.reduce(sp_sm), score, scale, e, b)
 
 
-def _soft_objective_fused(rows: SplitRows, w: Array, z: Array, T: Array, delta: float):
+def frozen_loss(rows: SplitRows, obj: SoftObjective, w: Array, z: Array, T: Array, delta: float) -> Array:
+    """
+    (K,) the soft loss ``F`` of the trial planes ``(w, z)`` with each child's coefficients frozen
+    at ``obj``'s plane: an upper bound on ``J`` there, which re-minimizes them, and the line
+    search's trial value (``soft_trial_terms`` on the GPU).
+    """
+    WL, WR, _ = soft_gates(rows, w, z, T, delta)
+    rL, rR = obj.rL, obj.rR
+    if obj.score is not None:
+        lab = rows.labels
+        dq = (plane_scores(rows.U - rows.center[lab], w[lab]) / obj.scale[lab]) ** 2 - obj.score**2
+        rL = rL - 2 * dq * obj.e[:, 0] + dq**2 * obj.b[lab, 0]
+        rR = rR - 2 * dq * obj.e[:, 1] + dq**2 * obj.b[lab, 1]
+    return (rows.reduce(WL * rL + WR * rR) + obj.pen) / rows.counts.astype(xp.float64)
+
+
+def _soft_objective_fused(rows: SplitRows, w: Array, z: Array, T: Array, delta: float) -> SoftObjective:
     """
     ``soft_objective`` on the GPU in about 20 launches instead of about 100: both children
     share each segmented product, solve and residual pass, and every per-node sum of the
     objective and gradient comes from one reduction of ``soft_row_terms``.
     """
+    score = scale = None
+    if rows.center is not None:
+        rows, score, scale = rows.at_plane(w)
     n = rows.counts.astype(xp.float64)
     N, (k, d), fd = int(rows.U.shape[0]), w.shape, rows.Y.shape[1]
     p = rows.Phi.shape[1]
@@ -368,12 +471,20 @@ def _soft_objective_fused(rows: SplitRows, w: Array, z: Array, T: Array, delta: 
     pen = rows.lam * xp.sum(beta**2, axis=(0, 2, 3))
     R = segment_cross(rows.Phi, E, rows.starts, rows.counts, W, layout=rows._layout) - rows.lam[None, :, None, None] * beta
     gap = xp.sum(R * spd_solve_factored(L, R), axis=(0, 2, 3)) / n
+    e = b = None
+    c, center = r[0], w  # never read with fixed features
+    if score is not None:  # the plane feature is the last column
+        bq = beta[:, :, -1, :]  # (2, k, fd)
+        e = xp.ascontiguousarray(xp.sum(E * bq[:, rows.labels], axis=2).T)
+        b = xp.ascontiguousarray(xp.sum(bq**2, axis=2).T)
+        c = -4 * (WL * e[:, 0] + WR * e[:, 1]) * score / scale[rows.labels] / n[rows.labels]
+        center = rows.center
     terms = xp.empty((N, d + 3))
     _split_kernel("soft_row_terms", N, rows.U, rows.labels, WL, WR, sp_sm, r, T, n, np.float64(delta), terms,
-                 np.int64(N), np.int32(d))  # fmt: skip
+                 np.int64(N), np.int32(d), c, center, np.int32(score is not None))  # fmt: skip
     S = rows.reduce(terms)  # (k, d + 3)
     J = (S[:, 0] + pen) / n
-    return J, S[:, 1 : d + 1], -S[:, d + 1], r[0], r[1], pen, gap, S[:, d + 2]
+    return SoftObjective(J, S[:, 1 : d + 1], -S[:, d + 1], r[0], r[1], pen, gap, S[:, d + 2], score, scale, e, b)
 
 
 def unit_rows(a: Array) -> Array:

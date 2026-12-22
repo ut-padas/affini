@@ -118,12 +118,18 @@ class ARTSettings:
     n_directions: int = 6
     n_screened: int = 3
     # From this many leaf coefficients p, the bins search ranks its cuts and the soft search
-    # optimizes its plane with affine fits ([u, 1], d + 1 coefficients) instead of the leaf
-    # model's; the screened binned candidates are still judged by the leaf model's
-    # hard SSE. A quadratic leaf's p^3 work per fitted system becomes (d + 1)^3 (231 -> 21 at
-    # d = 20). Below about 100 coefficients the saving is small and the trees can get worse (up
-    # to several times the test error for quadratic leaves at d <= 5); at d = 20 the test error is
-    # unchanged on the reference ART's benchmarks. None: always the leaf model's fits.
+    # optimizes its plane with proxy fits ([v, 1, ((u - mean)^T w)^2 / w^T C w] on the node's whitened
+    # points v, C its covariance: d + 2 coefficients, the last the squared distance to the plane w
+    # being judged, in units of the node's spread across it, so no feature shrinks with the node
+    # below the fixed ridge) instead of the leaf model's, so a quadratic leaf's p^3 work per fitted
+    # system becomes (d + 2)^3 (231 -> 22 at d = 20). The proxy fits the
+    # residual of the node's own leaf fit, not f, which would spend its cuts on curvature the leaves
+    # fit exactly; the plane feature lets it see curvature across the plane, which that residual
+    # keeps when the leaves need a cut. The residual's energy direction joins the direction bank,
+    # the leaf model's hard SSE judges the best cut of each of the n_screened best directions, and
+    # the soft search keeps only planes with p rows per side, which the leaf model judges again
+    # and replaces by the bins search's plane when worse. Below about 100 coefficients the saving
+    # is small. None: always the leaf model's fits.
     affine_search_from: int | None = 100
     # Against 40, on the reference ART's benchmark problems at d >= 3, 200 iterations build 5-30%
     # fewer leaves for the same test error (4x fewer on a 5-D plane wave), and so fewer oracle
