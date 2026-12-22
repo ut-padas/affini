@@ -1,5 +1,6 @@
 """Both algorithm plans satisfy the contract the refinement loop relies on (src/core/plan.py)."""
 
+import dataclasses
 import inspect
 
 import numpy as np
@@ -126,3 +127,46 @@ def test_afinni_augments_every_batch_from_its_own_stream(monkeypatch):
     train_surrogate(X, f_fn=lambda x: xp.sin(4 * x[:, :1]) * xp.cos(3 * x[:, 1:]), atol=1e-3, rtol=1e-3,
                     min_pts_per_cluster=8, num_initial_clusters=8, batch_size=60, max_levels=4)  # fmt: skip
     assert len(draws) >= 4 and len(set(draws)) == len(draws)
+
+
+@pytest.mark.parametrize("leaf,search,expected", [
+    ("quadratic_lsq", "soft", (10, 40, 0.3, "whitened", True)),
+    ("quadratic_lsq", "bins", (10, 40, 0.3, "raw", True)),
+    ("quadratic_lsq", "gap", (10, 40, 0.3, "raw", False)),
+    (None, "soft", (50, 200, 0.1, "whitened", False)),
+])  # fmt: skip
+def test_unset_art_settings_take_their_leaf_models_defaults(leaf, search, expected):
+    names = ("sample_multiplier", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
+    cfg = TrainingConfig(atol=0.1, algorithm="art", domain=([0.0], [1.0]), local_model=leaf, art={"split_search": search})
+    used = cfg.resolved_art()
+    assert tuple(getattr(used, n) for n in names) == expected
+    assert cfg.to_dict()["art"] == dataclasses.asdict(used)
+    assert all(getattr(cfg.art, n) is None for n in names)
+    # Every field given is kept, whatever the leaf model.
+    given = dict(zip(names, (7, 3, 0.2, "raw", False), strict=True))
+    kept = dataclasses.replace(cfg, art=ARTSettings(split_search=search, **given)).resolved_art()
+    assert {n: getattr(kept, n) for n in names} == given
+
+
+def test_replacing_the_leaf_model_changes_the_unset_defaults():
+    affine = TrainingConfig(atol=0.1, algorithm="art", domain=([0.0], [1.0]))
+    affine.components()  # resolved once: the copy resolves its own
+    assert affine.resolved_art().sample_multiplier == 50
+    assert dataclasses.replace(affine, local_model="quadratic_lsq").resolved_art().sample_multiplier == 10
+    assert TrainingConfig(atol=0.1).resolved_art() is None
+
+
+def test_unset_defaults_are_logged_once_and_only_when_unset(monkeypatch, caplog):
+    monkeypatch.setattr("src.art.plan._defaults_noted", False)
+    explicit = ARTSettings(sample_multiplier=10, soft_iters=5, soft_temperature=0.3, soft_coordinates="raw",
+                           moment_directions=False)  # fmt: skip
+
+    def build(art):
+        cfg = TrainingConfig(atol=0.1, algorithm="art", domain=([0.0] * 2, [1.0] * 2), art=art)
+        ARTPlan(cfg, 2, 1, Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1))
+        return [r.getMessage() for r in caplog.records if "depend on the leaf model" in r.getMessage()]
+
+    assert build(explicit) == []
+    messages = build(ARTSettings(sample_multiplier=10))
+    assert len(messages) == 1 and "soft_iters=200" in messages[0] and "leaf model: sample_multiplier" not in messages[0]
+    assert build(None) == messages

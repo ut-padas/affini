@@ -2,12 +2,13 @@
 
 import contextlib
 import copy
+import logging
 import math
 from typing import NamedTuple
 
 import numpy as np
 
-from src import IS_CUPY_BACKEND, Array, to_host, xp
+from src import IS_CUPY_BACKEND, Array, get_mpi_rank, to_host, xp
 from src.art.constants import (
     ACCEPTED,
     FAILED,
@@ -75,6 +76,27 @@ class NodeFrame(NamedTuple):
     V: Array | None = None
 
 
+logger = logging.getLogger(__name__)
+_defaults_noted = False
+
+
+def _note_unset_defaults(given, used) -> None:
+    """Log once per process, on rank 0, the leaf-dependent defaults a run takes and how to select the uniform ones."""
+    global _defaults_noted
+    names = ("sample_multiplier", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
+    unset = [name for name in names if getattr(given, name) is None]
+    if _defaults_noted or not unset or get_mpi_rank() != 0:
+        return
+    _defaults_noted = True
+    logger.warning(
+        "ART settings not given take defaults that depend on the leaf model: "
+        + ", ".join(f"{name}={getattr(used, name)!r}" for name in unset)
+        + ". For m = 50 and the unwhitened search with any leaves, pass ARTSettings(sample_multiplier=50, soft_iters=200, "
+        'soft_temperature=0.1, soft_coordinates="raw", moment_directions=False). A smaller sample_multiplier gives larger '
+        "errors at the same tolerance: tighten the tolerance, or raise it, where that matters."
+    )
+
+
 # --- The plan ------------------------------------------------------------------------
 class ARTPlan:
     """
@@ -93,8 +115,9 @@ class ARTPlan:
     def __init__(self, config, d: int, fd: int, domain: Domain, roots: Roots):
         self.config, self.d, self.fd = config, d, fd
         self.domain, self.roots = domain, roots
-        s = config.art
+        s = config.resolved_art()
         self.settings = s
+        _note_unset_defaults(config.art, s)
         self.model = config.components().local_model
         # p in the companion: coefficients of one output's leaf model (d + 1 for an affine leaf).
         self.n_coefficients = self.model.n_features(d)

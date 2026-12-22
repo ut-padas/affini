@@ -68,7 +68,7 @@ def estimate(variant, d: int, fd: int = 1) -> dict:
     h = config.max_levels + 1
     if variant.algorithm == "art":
         n = int(plan.work_sizes(np.zeros(1, np.int64))[0])
-        s = config.art
+        s = config.resolved_art()
         nb, D = s.n_bins, s.n_directions
         partial = n * (p * (p + 1) // 2) / 256  # segment_cross: one partial Gram per 256-row chunk
         points = n * (5 * d + 3 * fd + 2 * p + 4)

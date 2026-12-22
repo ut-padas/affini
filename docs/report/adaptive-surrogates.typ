@@ -1351,12 +1351,13 @@ fit and the objective use the same weights, floor and ridge.
     search ranks cuts by the model the leaf will use.
   - `split_search="bins"` stops after the enumeration, and `"gap"` cuts along the
     Hessian-informed direction near the median without any search.
-  - Two optional settings, both off by default, change the search. With
-    `soft_coordinates="whitened"`, the soft search runs on each node's whitened points
+  - Two settings change where the search looks. With
+    `soft_coordinates="whitened"`, the default, the soft search runs on each node's whitened points
     $v = Lambda^(-1\/2) E^top (u - overline(u))$, where $E Lambda E^top$ is the node's covariance,
     and the plane it finds is mapped back to $u$. The leaf model's fits keep their features in $u$, which span
     the same polynomials, so whitening changes only the path of the gradient descent, which it
-    preconditions. With `moment_directions=True`, the bins search gets two more candidate
+    preconditions. The running example sets `"raw"`, so its pictures show the plane moving in $u$ itself.
+    With `moment_directions=True`, the default for quadratic leaves, the bins search gets two more candidate
     directions from the node's affine fit on $v$. The first is the eigenvector of largest
     $abs(lambda)$ of $1/n sum_i r_i v_i v_i^top$, where $r_i$ is the fit's residual: the residual
     principal Hessian direction (Li 1992; Cook 1998), which points across a fold or crease that an
@@ -1366,6 +1367,14 @@ fit and the objective use the same weights, floor and ridge.
     ridge inflects it bends no more along its profile than a weak bowl does across it, so none of
     them points along the profile; the slope is largest there, and it gives the search the cut
     that follows the ridge.
+  - The defaults depend on the leaf model. A quadratic leaf has $p = (d + 1)(d + 2)\/2$ coefficients, so
+    its nodes are expensive to sample, and it takes $m = #ex.defaults.art_quadratic.sample_multiplier$ points per
+    coefficient, #ex.defaults.art_quadratic.soft_iters steps and a gate width of
+    #ex.defaults.art_quadratic.soft_temperature standard deviations. Affine leaves take
+    $m = #ex.defaults.art_affine.sample_multiplier$, #ex.defaults.art_affine.soft_iters steps and
+    #ex.defaults.art_affine.soft_temperature. The stopping test sees only a node's own points, so at the same
+    tolerance fewer points leave larger errors between them. Settings are therefore compared by their
+    evaluations at equal error.
   - ART first divides each component of the values by that component's tolerance, which is
     the larger of $atol$ and $rtol$ times the node's largest $abs(f)$. For vector-valued $f$,
     each component is therefore weighted by how far it is from _its_ tolerance.
@@ -2393,7 +2402,7 @@ values, outside = afinni.predict(queries, exact_outside=True)  # flag exact for 
 
 art = AdaptiveSurrogate()                        # ART: on a domain
 art.train(X0, TrainingConfig(atol={atol}, algorithm="art", domain=(lower, upper),
-                             art=ARTSettings(sample_multiplier={m})), evaluator)
+                             art=ARTSettings(sample_multiplier={m}, soft_coordinates="raw")), evaluator)
 values, outside = art.predict(queries)           # routed down the tree
 report = art.audit(evaluator, n_points={audit})     # share of the domain beyond the tolerance
 ```.text
@@ -2554,6 +2563,7 @@ code: a field of `TrainingConfig` or `ARTSettings`, an argument of `predict`, or
   [Split directions], [$n_"dir" = 6$ directions per node: the Hessian-informed one, from the Hessian estimated from function values, further eigenvectors of that Hessian, the points' principal direction and random directions], [`n_directions=6`],
   [Split search], [the soft search (@alg:search). The bins search scores up to $n_"bins" - 1$ cuts along each direction from running sums, and refits the 3 best candidates directly, each side on its own points. The soft search then takes at most 200 steps from the best candidate, and keeps the last feasible plane.], [`split_search="soft"` \ `n_bins=16` \ `n_screened=3` \ `soft_iters=200`],
   [Soft gate], [width $h$ equal to $0.1$ times the standard deviation of the node's scores, and weight floor $delta = 10^(-8)$], [`soft_temperature=0.1` \ `soft_weight_floor=1e-8`],
+  [Search coordinates], [the soft search moves the plane in the normalized points $u$, and the direction bank has no moment directions], [`soft_coordinates="raw"` \ `moment_directions=False`],
   [Proxy search fits], [From $p = 100$ leaf coefficients, the search ranks its cuts with the proxy fits $[v, 1, (a^top (u - overline(u)))^2 \/ (a^top C a)]$ of the node's residual, with $v$ its whitened points, and the leaf model judges the screened binned candidates and the soft search's plane. In this study, that applies to quadratic leaves on Lorenz-96 at $d >= 20$.], [`affine_search_from=100`],
   [Child size], [Each side keeps at least 5% of the split rows and at least one point. The initial bins also require $p$ points per side.], [`min_side_fraction=0.05` \ `min_side_points=1`],
   [Depth], [at most 62 levels, the deepest that the locational codes allow], [`max_levels=62`],

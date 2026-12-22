@@ -238,6 +238,8 @@ def main() -> None:
         art=ARTSettings(roots=mine.library_roots, sample_multiplier=args.sample_multiplier,
                         validation_samples=mine.library_validation, walk_steps=mine.library_walk_steps,
                         split_search=mine.library_search,
+                        # the reference's search: its gate moves in the normalized points, and its bank has no moment directions
+                        soft_coordinates="raw", moment_directions=False,
                         **({} if mine.library_affine_search_from is None else
                            {"affine_search_from": mine.library_affine_search_from or None}),
                         soft_iters=args.max_iters if mine.library_soft_iters is None else mine.library_soft_iters),
@@ -270,7 +272,7 @@ def main() -> None:
     }  # fmt: skip
     print("CONFIG " + json.dumps({"effective": effective,
                                   "reference_requested": {k: v for k, v in sorted(vars(args).items()) if not callable(v)},
-                                  "library_art": {"art": config.art.__dict__, **model.config["components"]}},
+                                  "library_art": {"art": config.resolved_art().__dict__, **model.config["components"]}},
                                  default=str), flush=True)  # fmt: skip
     evaluation, frac = evaluate(_LibraryARTModel(model))
     depth = int(max(int(p).bit_length() - 1 for p in model.art_leaves["locational_code"]))

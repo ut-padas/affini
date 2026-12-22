@@ -21,8 +21,12 @@ N_TEST = 100_000
 # The fixed test set of a (function, d) is drawn from this seed and the pair, never from the run's.
 TEST_SEED = 20_261_117
 MODES = {"hessian": "affine_cov_hess", "no_hessian": "affine_cov_no_hess", "exact_gradient": "affine_cov_hess_exact_grad"}
-# The methods: AFINNI, and ART with the local model of each name (ARTSettings' defaults otherwise).
+# The methods: AFINNI, and ART with the local model of each name.
 ART_METHODS = {"art_affine": "affine_lsq", "art_quadratic": "quadratic_lsq"}
+# ART's settings for both leaf models, fixed here because the library's defaults depend on the leaf model;
+# every other ARTSettings field keeps the library's default.
+ART = {"sample_multiplier": 50.0, "soft_iters": 200, "soft_temperature": 0.1, "soft_coordinates": "raw",
+       "moment_directions": False}
 # The deepest tree ART's locational codes allow (src.art.constants.MAX_DEPTH_LIMIT); AFINNI's levels are not limited.
 ART_MAX_LEVELS = 62
 # Iterative refinement: rounds, and the points each round adds, as a share of N_0.

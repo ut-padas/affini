@@ -59,6 +59,29 @@ from src.components.trust_regions import TRUST_REGIONS, CovarianceEllipsoid, Tru
 
 logger = logging.getLogger(__name__)
 
+# ART's defaults that depend on its leaf model: the ``ARTSettings`` fields left None take one of these two
+# sets (``ARTSettings.resolved``), which name the same fields.
+#
+# Affine leaves, and any other leaf model that is not quadratic. A node has few coefficients (d + 1), so many
+# points per coefficient and a long search are affordable, and they pay: with the quadratic set below, affine
+# leaves cost several times more at equal error on Rosenbrock at d = 10.
+AFFINE_ART_DEFAULTS = {
+    "sample_multiplier": 50.0,
+    "soft_iters": 200,
+    "soft_temperature": 0.1,
+    "soft_coordinates": "whitened",
+    "moment_directions": False,
+}
+# Quadratic leaves. A node has (d + 1)(d + 2)/2 coefficients, so its points dominate the evaluations: at equal
+# relative L2 error, this set needed 0.14 to 0.64 times the evaluations of m = 50 on every problem measured.
+QUADRATIC_ART_DEFAULTS = {
+    "sample_multiplier": 10.0,
+    "soft_iters": 40,
+    "soft_temperature": 0.3,
+    "soft_coordinates": "whitened",
+    "moment_directions": True,
+}
+
 
 @dataclass(frozen=True)
 class Components:
@@ -88,6 +111,13 @@ class ARTSettings:
     steps from a random inherited point) elsewhere. Each side must inherit at least
     ``max(min_side_points, ceil(min_side_fraction * n))`` of the n rows being split.
     Binned initialization also requires p rows per side for the hard fits.
+
+    ``sample_multiplier``, ``soft_iters``, ``soft_temperature``, ``soft_coordinates`` and
+    ``moment_directions`` are None until given: their defaults are ``AFFINE_ART_DEFAULTS`` or
+    ``QUADRATIC_ART_DEFAULTS`` by the leaf model, adjusted to ``split_search``, and
+    ``TrainingConfig.resolved_art()`` returns the settings a run uses. The tolerance bounds the error
+    at a node's training points only, so a smaller ``sample_multiplier`` gives larger errors between
+    them at the same tolerance; compare settings at equal error, not at equal tolerance.
     """
 
     # "grid": num_initial_clusters cells over the domain; "voronoi": the Voronoi cells of
@@ -97,7 +127,7 @@ class ARTSettings:
     # "convex_combination": AFINNI's convex-combination augmentation of rejected nodes,
     # so one tree can be compared under both predictors (kNN and routing).
     sampling: Literal["hit_and_run", "convex_combination"] = "hit_and_run"
-    sample_multiplier: float = 50.0  # m in the companion
+    sample_multiplier: float | None = None  # m in the companion; None: 10 for quadratic leaves, else 50
     # Fresh points per node on which the deployed model is checked before acceptance; a
     # diagnostic, not a certificate (the global claim is AdaptiveSurrogate.audit). 0: none.
     validation_samples: int = 0
@@ -131,20 +161,21 @@ class ARTSettings:
     # and replaces by the bins search's plane when worse. Below about 100 coefficients the saving
     # is small. None: always the leaf model's fits.
     affine_search_from: int | None = 100
-    # Against 40, on the reference ART's benchmark problems at d >= 3, 200 iterations build 5-30%
+    # None: 40 for quadratic leaves, else 200. With affine leaves, against 40, on the reference ART's
+    # benchmark problems at d >= 3, 200 iterations build 5-30%
     # fewer leaves for the same test error (4x fewer on a 5-D plane wave), and so fewer oracle
     # calls, for about 2-3x the training time where the trees are about the same size. The
     # reference's presets use 20 (with sample_multiplier 10); scripts/art_comparison.py passes its
     # --max-iters, so a comparison runs both at the same cap.
-    soft_iters: int = 200
+    soft_iters: int | None = None
     # The soft gate's width (h in the companion) is soft_temperature times a per-node length, held
     # fixed through the node's soft search. "std": the std of the node's scores along the bins
     # search's plane, its thickness across the plane, the same unit in every dimension.
     # "median_nn": the median distance from a point to its nearest neighbour among the node's first
     # SOFT_NN_POINTS points, the reference ART's rule (c times it; c = 1 in its presets); it grows
     # with d relative to the std. On a cube domain the scaling to u leaves both rules' gates equal to
-    # the reference's. "median_nn" runs on the CPU only.
-    soft_temperature: float = 0.1
+    # the reference's. "median_nn" runs on the CPU only. None: 0.3 for quadratic leaves, else 0.1.
+    soft_temperature: float | None = None
     soft_temperature_scale: Literal["std", "median_nn"] = "std"
     soft_weight_floor: float = 1e-8  # delta in W = delta + (1 - 2 delta) sigma
     # The coordinates the soft search's gate moves in (split_search="soft" only). "raw": the normalized
@@ -153,7 +184,8 @@ class ARTSettings:
     # features (an affine change of coordinates spans the same polynomials) and the bins search is
     # unaffected, but gradient descent on the plane is not invariant to the coordinates: whitening
     # preconditions it, and makes the "std" gate width soft_temperature in every direction.
-    soft_coordinates: Literal["raw", "whitened"] = "raw"
+    # None: "whitened" for the soft search.
+    soft_coordinates: Literal["raw", "whitened"] | None = None
     # Add two moment directions of each node to the bins search's n_directions candidates, both
     # from the node's whitened points v and its affine fit. The slope: the fit's slope mapped back
     # to u, C^-1 cov(u, y) with C the node's covariance (the average gradient), of the output whose
@@ -164,7 +196,8 @@ class ARTSettings:
     # the slope finds where the output rises fastest, where the curvature estimates (the metric's
     # eigenvectors and pHd) see little: at an inflection of a curved ridge the ridge bends no more
     # than a weak bowl across it, and only the slope points along the ridge's profile.
-    moment_directions: bool = False
+    # None: on for quadratic leaves whose split_search has a direction bank ("bins" or "soft").
+    moment_directions: bool | None = None
     # How every ART fit solves its least squares: "lstsq", as the reference ART does (no ridge;
     # Cholesky of the normal equations where their reciprocal condition is >= 1e-10, else QR
     # on the node's rows, then SVD; split-search fits without a ridge too), or "tikhonov",
@@ -190,11 +223,11 @@ class ARTSettings:
             ("soft_temperature_scale", ("std", "median_nn")),
             ("soft_coordinates", ("raw", "whitened")),
         ):
-            if getattr(self, name) not in choices:
+            if getattr(self, name) not in choices and not (name == "soft_coordinates" and self.soft_coordinates is None):
                 raise ValueError(f"ARTSettings.{name} must be one of {choices}; got {getattr(self, name)!r}.")
         if self.soft_coordinates == "whitened" and self.split_search != "soft":
             raise ValueError("soft_coordinates='whitened' needs split_search='soft'.")
-        if not isinstance(self.moment_directions, bool):
+        if self.moment_directions is not None and not isinstance(self.moment_directions, bool):
             raise ValueError(f"moment_directions must be a bool; got {self.moment_directions!r}.")
         if self.moment_directions and self.split_search == "gap":
             raise ValueError("moment_directions needs split_search='bins' or 'soft' (a direction bank).")
@@ -206,11 +239,15 @@ class ARTSettings:
             raise ValueError(f"affine_search_from must be None or an integer >= 1; got {self.affine_search_from!r}.")
         for name, low in (("n_bins", 2), ("n_directions", 1), ("n_screened", 1), ("soft_iters", 0)):
             value = getattr(self, name)
+            if name == "soft_iters" and value is None:
+                continue
             if not isinstance(value, numbers.Integral) or isinstance(value, bool) or value < low:
                 raise ValueError(f"{name} must be an integer >= {low}; got {value!r}.")
-        if not (self.soft_temperature > 0) or not (0 <= self.soft_weight_floor < 0.5):
+        if (self.soft_temperature is not None and not self.soft_temperature > 0) or not (0 <= self.soft_weight_floor < 0.5):
             raise ValueError("soft_temperature must be > 0 and soft_weight_floor in [0, 0.5).")
-        if not (isinstance(self.sample_multiplier, numbers.Real) and self.sample_multiplier > 0):
+        if self.sample_multiplier is not None and not (
+            isinstance(self.sample_multiplier, numbers.Real) and self.sample_multiplier > 0
+        ):
             raise ValueError(f"sample_multiplier must be > 0; got {self.sample_multiplier!r}.")
         if not isinstance(self.min_side_fraction, numbers.Real) or not 0 <= self.min_side_fraction < 0.5:
             raise ValueError("min_side_fraction must be in [0, 0.5).")
@@ -228,6 +265,15 @@ class ARTSettings:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, numbers.Integral) or value < 1):
                 raise ValueError(f"{name} must be None or an integer >= 1; got {value!r}.")
+
+    def resolved(self, local_model: str) -> "ARTSettings":
+        """A copy with every leaf-dependent default filled in for leaves of the registered model ``local_model``."""
+        defaults = dict(QUADRATIC_ART_DEFAULTS if local_model == "quadratic_lsq" else AFFINE_ART_DEFAULTS)
+        if self.split_search != "soft":  # no soft search to move a plane in whitened coordinates
+            defaults["soft_coordinates"] = "raw"
+        if self.split_search == "gap":  # no direction bank to add the moment directions to
+            defaults["moment_directions"] = False
+        return dataclasses.replace(self, **{k: v for k, v in defaults.items() if getattr(self, k) is None})
 
 
 @dataclass(kw_only=True)
@@ -373,6 +419,14 @@ class TrainingConfig:
             model = LOCAL_MODELS.create((model.name, {**model.settings(), "fit": self.art.leaf_fit}))
         return model
 
+    def resolved_art(self) -> ARTSettings | None:
+        """
+        The ART settings this run uses, the defaults of its leaf model filled in; None for AFINNI. ``art``
+        itself keeps what the caller gave, so a ``dataclasses.replace`` with another leaf model takes that
+        model's defaults.
+        """
+        return None if self.art is None else self.art.resolved(self.components().local_model.name)
+
     def components(self) -> Components:
         """The local model, split strategy, sampler, acceptance criterion and trust region."""
         if self._components is None:
@@ -441,7 +495,7 @@ class TrainingConfig:
             if f.init and f.name not in Components.__dataclass_fields__
         }
         out["mode"] = self.mode.value
-        out["art"] = dataclasses.asdict(self.art) if self.art is not None else None
+        out["art"] = dataclasses.asdict(self.resolved_art()) if self.art is not None else None
         out["components"] = self.components().describe()
         return out
 

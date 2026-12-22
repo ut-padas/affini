@@ -43,7 +43,7 @@ def train(stealing: bool) -> "mf.AdaptiveSurrogate":
     s.train(mf.art_initial_points(), mf.art_config(
         atol=st["atol"], max_levels=st["max_levels"], batch_size=st["batch_size"], num_initial_clusters=1,
         use_work_stealing=stealing, profile_events=True,
-        art=mf.ARTSettings(sample_multiplier=mf.ART_MULTIPLIER, steal_min_load=st["steal_min_load"],
+        art=mf.ARTSettings(sample_multiplier=mf.ART_MULTIPLIER, **mf.ART_SEARCH, steal_min_load=st["steal_min_load"],
                            steal_size=st["steal_size"], roots="box")),
             mf.Evaluator(f_fn=mf.f_xp))  # fmt: skip
     return s

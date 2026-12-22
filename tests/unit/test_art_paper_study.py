@@ -21,21 +21,25 @@ def test_the_specification_has_every_case_once_with_its_experiments():
     second = sum(len(f.dims) * len(f.tolerances) * len(spec.SEEDS) for f in spec.FUNCTIONS.values())
     third = sum(len(d) * len(t) * len(m) for d, t, m in spec.STRUCTURE.values()) * len(spec.SEEDS)
     third += sum(len(d) * len(spec.STRUCTURE[f][1]) for f, d in spec.STRUCTURE_HIGH_D.items()) * len(spec.SEEDS)
+    fourth = sum(len(dims) * len(tols) for blocks in spec.ORDER.values() for dims, tols in blocks) * len(spec.DEVICE_METHODS) * len(spec.SEEDS)
     shared = [c for c in cases if {"device", "structure"} <= set(c.experiments)]  # Experiment 2's device runs that Experiment 3 also makes
-    assert len(keys) == len(set(keys)) == second * (1 + len(spec.DEVICE_METHODS)) + third - len(shared)
+    assert len(keys) == len(set(keys)) == second * (1 + len(spec.DEVICE_METHODS)) + third - len(shared) + fourth
+    order = [c for c in cases if "order" in c.experiments]
+    assert {(c.method, c.ranks) for c in order} == {(m, 1) for m in spec.DEVICE_METHODS} and {c.function for c in order} == set(spec.FUNCTIONS)
+    assert not any({"dimension", "structure"} & set(c.experiments) for c in order)  # no case another experiment already has
     both = {(f, d, t) for f, (dims, tols, _) in spec.STRUCTURE.items() for d in dims for t in tols}
     both |= {(f, d, t) for f, dims in spec.STRUCTURE_HIGH_D.items() for d in dims for t in spec.STRUCTURE[f][1]}
     expected = {(f, d, t, m) for f, fn in spec.FUNCTIONS.items() for d in fn.dims for t in fn.tolerances
                 for m in spec.DEVICE_METHODS if (f, d, t) in both}  # fmt: skip
     assert {(c.function, c.d, c.tol, c.method) for c in shared} == expected and expected
     assert {c.d for c in cases if "convergence" in c.experiments} == {spec.CONVERGENCE_D}
-    assert all(("dimension" in c.experiments) != ("structure" in c.experiments) for c in cases if c not in shared)
+    assert all(("dimension" in c.experiments) != ("structure" in c.experiments) for c in cases if c not in shared and c not in order)
     assert {c.method for c in cases if "dimension" in c.experiments and "device" not in c.experiments} == {"art_quadratic"}
     assert {(c.method, c.ranks) for c in cases if "device" in c.experiments} == {(m, 1) for m in spec.DEVICE_METHODS}
     assert {(c.method, c.ranks) for c in cases if "structure" in c.experiments} == {(m, 1) for m in spec.METHODS}
     cases = [c for c in cases if "dimension" in c.experiments]
-    order = sorted(cases, key=spec.cost_order)
-    assert all(c.seed == 0 for c in order[:12]) and order[0].d == 2 and order[0].tol == max(spec.FUNCTIONS[order[0].function].tolerances)
+    by_cost = sorted(cases, key=spec.cost_order)
+    assert all(c.seed == 0 for c in by_cost[:12]) and by_cost[0].d == 2 and by_cost[0].tol == max(spec.FUNCTIONS[by_cost[0].function].tolerances)
 
 
 def test_the_training_sample_keeps_every_stride_th_row_over_uneven_batches():
@@ -101,8 +105,8 @@ def test_the_runner_launches_every_case_on_its_ranks_with_one_cpu_thread_each(tm
     second = [c for c in spec.cases() if "dimension" in c.experiments and "device" not in c.experiments]
     assert all(c.ranks == spec.RANKS[c.function][c.d] for c in second)
     assert {c.ranks for c in second if c.function == "gaussian_mixture"} == {16}
-    # Experiment 2's device cases and Experiment 3's: one process on the machine's device
-    for tag in ("device", "structure"):
+    # Experiment 2's device and order cases and Experiment 3's: one process on the machine's device
+    for tag in ("device", "structure", "order"):
         case = next(c for c in spec.cases() if tag in c.experiments)
         cmd, env = run.runner.command(run.STUDY, case, machine, tmp_path / "y.json")
         assert env["SURROGATE_DEVICE"] == "gpu" and env["SURROGATE_MPI"] == "off" and cmd[0] != "mpiexec"
@@ -120,6 +124,16 @@ def test_ridge_functions_have_their_active_subspace_and_a_minimum_of_one():
         np.testing.assert_allclose(f(moved), f(X), rtol=1e-12)
         assert float(f(X).min()) >= 1.0
     assert float(functions("crease")(np.zeros((1, 8)))[0, 0]) == 1.0
+
+
+def test_every_study_function_is_at_least_its_shifted_minimum():
+    from studies.art_paper.case import functions
+
+    for name, fn in spec.FUNCTIONS.items():
+        values = functions(name)(np.random.default_rng(0).uniform(*fn.domain, (2000, 3)))
+        assert values.shape == (2000, 1) and values.min() >= spec.SHIFTED_MINIMUM
+    assert float(functions("rastrigin")(np.zeros((1, 3)))[0, 0]) == 1.0
+    np.testing.assert_allclose(functions("dixon_price")(np.array([[1.0, 2**-0.5, 2**-0.75]])), 1.0)
 
 
 def test_the_near_ridge_is_the_wave_plus_a_quadratic_off_its_direction_with_mean_delta():

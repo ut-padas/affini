@@ -75,6 +75,14 @@ def functions(name: str):
         return gaussian_ridge
     if name == "curved_ridge":
         return lambda X: curved_ridge(X) + shift
+    if name == "dixon_price":
+        from src.problems.dixon_price import dixon_price
+
+        return lambda X: dixon_price(X) + shift
+    if name == "rastrigin":
+        from src.problems.rastrigin import rastrigin
+
+        return lambda X: rastrigin(X) + shift
     raise ValueError(f"unknown function {name!r}")
 
 
@@ -289,7 +297,7 @@ def train(case: dict, f):
     local_model, overrides = spec.METHODS[case["method"]]
     config = TrainingConfig(algorithm="art", rtol=case["tol"], error_metric=spec.ERROR_METRIC,
                             local_model=local_model, domain=((lo,) * d, (hi,) * d),
-                            max_levels=spec.MAX_LEVELS, seed=case["seed"], art=ARTSettings(**spec.ART, **overrides))  # fmt: skip
+                            max_levels=spec.MAX_LEVELS, seed=case["seed"], art=ARTSettings(**(spec.ART | overrides)))  # fmt: skip
     surrogate = AdaptiveSurrogate()
     t = time.perf_counter()
     surrogate.train(np.empty((0, d)), config, Evaluator(f_fn=f))

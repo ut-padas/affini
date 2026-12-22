@@ -67,7 +67,7 @@ def train(name: str, tol: float, method: str):
     local_model, overrides = spec.METHODS[method]
     config = TrainingConfig(algorithm="art", rtol=tol, error_metric=spec.ERROR_METRIC, local_model=local_model,
                             domain=((lo,) * 2, (hi,) * 2), max_levels=MAX_LEVELS.get(name, spec.MAX_LEVELS), seed=0,
-                            art=ARTSettings(**spec.ART, **overrides))  # fmt: skip
+                            art=ARTSettings(**(spec.ART | overrides)))  # fmt: skip
     surrogate = AdaptiveSurrogate()
     t = time.perf_counter()
     surrogate.train(np.empty((0, 2)), config, Evaluator(f_fn=f))

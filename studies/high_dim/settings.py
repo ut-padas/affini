@@ -59,8 +59,13 @@ def n_coefficients(leaf: str, d: int) -> int:
     return d + 1 if leaf == "affine" else (d + 1) * (d + 2) // 2
 
 
+# The split search and budget of every variant that does not set its own; the library's defaults depend on the leaf model.
+ART_SEARCH = {"sample_multiplier": 50.0, "soft_iters": 200, "soft_temperature": 0.1, "soft_coordinates": "raw",
+              "moment_directions": False}  # fmt: skip
+
+
 def art_settings(variant: Variant) -> ARTSettings:
-    return ARTSettings(**{"roots": "box", "store_trust_matrix": False, "validation_samples": 0, **variant.art})
+    return ARTSettings(**{**ART_SEARCH, "roots": "box", "store_trust_matrix": False, "validation_samples": 0, **variant.art})
 
 
 def n_initial_points(variant: Variant, d: int, library_min_pts: bool = False) -> int:

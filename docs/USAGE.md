@@ -214,8 +214,34 @@ Settings are in `art=ARTSettings(...)`:
 | `validation_samples` | fresh points per node on which the deployed model is checked; a diagnostic |
 | `min_side_points`, `min_side_fraction` | Each child must inherit at least `max(min_side_points, ceil(min_side_fraction * n))` of the n rows being split (defaults 1 and 0.05). Binned candidates also need p rows per child for hard fits, where p counts leaf coefficients. Soft refinement may cross infeasible planes. The returned plane needs no hard refit or hard error improvement. |
 | `walk_steps`, `max_walk_steps`, `mixing_z` | hit-and-run steps per new point (box and grid roots are sampled exactly); chains that still drift between their halfway and last step are lengthened up to `max_walk_steps`; chains that did not move are rerun with coordinate directions; a node still drifting, stuck or with an infeasible step is marked `insufficient_sampling` (training warns) |
-| `n_bins`, `n_directions`, `n_screened`, `soft_iters`, `soft_temperature` | the bins search and the soft optimizer (defaults: 16, 6, 3, 200, 0.1) |
+| `n_bins`, `n_directions`, `n_screened` | the bins search (defaults: 16, 6, 3) |
+| `soft_iters`, `soft_temperature` | the soft optimizer's step limit, and its gate width in standard deviations of the node's scores |
+| `soft_coordinates` | the coordinates the soft optimizer moves the plane in: `"whitened"` (each node's whitened points) or `"raw"` (the normalized points) |
+| `moment_directions` | add two candidate directions from the node's affine fit, its slope and its residual's principal Hessian direction |
 | `steal_min_load`, `steal_size` | work-stealing thresholds in work units: points after top-up and validation (default: a few nodes) |
+
+Five settings have defaults that depend on the leaf model. Left unset they take these values
+(`AFFINE_ART_DEFAULTS` and `QUADRATIC_ART_DEFAULTS` in `src/config.py`), and
+`config.resolved_art()` returns the settings a run uses (the model's saved configuration records them too):
+
+| Setting | Quadratic leaves | Affine leaves (and any other) |
+|---|---|---|
+| `sample_multiplier` | 10 | 50 |
+| `soft_iters` | 40 | 200 |
+| `soft_temperature` | 0.3 | 0.1 |
+| `soft_coordinates` | `"whitened"` | `"whitened"` |
+| `moment_directions` | `True` (`False` with `split_search="gap"`) | `False` |
+
+`soft_coordinates` is `"raw"` when `split_search` is not `"soft"`. The first training of a process logs the
+defaults it takes. The tolerance bounds the error at a node's training points, so fewer points per node leave
+larger errors between them: with quadratic leaves, `sample_multiplier=10` gives about 1.4 times the 95th
+percentile and relative L2 error of 50 at the same tolerance, and about twice the maximum, for far fewer
+evaluations at equal error. Tighten the tolerance, or raise `sample_multiplier`, where the maximum matters. To
+select m = 50 and the unwhitened search for any leaves:
+
+```python
+ARTSettings(sample_multiplier=50, soft_iters=200, soft_temperature=0.1, soft_coordinates="raw", moment_directions=False)
+```
 
 Each rejected node is split by a plane (see `split_search`), cut where the stored
 predicate reproduces the children exactly. `error_metric="pointwise"` with `rtol` alone is

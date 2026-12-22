@@ -44,7 +44,8 @@ HIGH_D_CASES = (("wave_d32", 0.01, "Wave"), ("near_ridge_d32", 0.01, "Near-ridge
 def plan_2d() -> ARTPlan:
     """ART with quadratic leaves whose search always uses the proxy, at d = 2."""
     cfg = TrainingConfig(atol=1.0, algorithm="art", domain=([-1] * 2, [1] * 2), local_model="quadratic_lsq",
-                         art={"affine_search_from": 1})  # fmt: skip
+                         art={"affine_search_from": 1, "sample_multiplier": 50, "soft_iters": 200, "soft_temperature": 0.1,
+                              "soft_coordinates": "raw", "moment_directions": False})  # fmt: skip
     return ARTPlan(cfg, 2, 1, Domain(-np.ones(2), np.ones(2)), Roots.build("box", 2, 1))
 
 

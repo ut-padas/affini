@@ -46,7 +46,7 @@ from src.art.geometry import plane_scores  # noqa: E402
 from src.art.plan import ARTPlan  # noqa: E402
 from src.art.split_search import SplitRows, hard_sse, soft_gates, soft_objective  # noqa: E402
 from src.components.splitting import SPLIT_STRATEGIES, SplitData  # noqa: E402
-from src.config import ARTSettings, TrainingConfig  # noqa: E402
+from src.config import AFFINE_ART_DEFAULTS, QUADRATIC_ART_DEFAULTS, ARTSettings, TrainingConfig  # noqa: E402
 from src.core.evaluation import Evaluator  # noqa: E402
 from src.kernels import source as kernel_source  # noqa: E402
 from src.neighbors import build_box_tree  # noqa: E402
@@ -68,6 +68,8 @@ N0 = 600  # AFINNI's initial points
 AFINNI_SETTINGS = {"atol": ALPHA, "rtol": None, "num_initial_clusters": 4, "min_pts_per_cluster": 24,
                    "max_levels": 12}  # fmt: skip
 ART_MULTIPLIER = 20  # points per node = ART_MULTIPLIER * (d + 1)
+# The panels draw the plane moving in the normalized points, so the soft search runs in them.
+ART_SEARCH = {"soft_coordinates": "raw"}
 ART_SETTINGS = {"atol": ALPHA, "rtol": None, "max_levels": 12}
 KAPPA = 10  # Euclidean candidates at inference
 # Leaves per bucket of the box tree drawn in the exact-flag panels: the example's few leaves need
@@ -369,7 +371,7 @@ class SplitRecord:
 
 def art_config(**overrides) -> TrainingConfig:
     settings = {**ART_SETTINGS, "algorithm": "art", "domain": (LOWER, UPPER), "num_initial_clusters": 1,
-                "use_work_stealing": False, "seed": SEED, "art": ARTSettings(sample_multiplier=ART_MULTIPLIER)}  # fmt: skip
+                "use_work_stealing": False, "seed": SEED, "art": ARTSettings(sample_multiplier=ART_MULTIPLIER, **ART_SEARCH)}  # fmt: skip
     return TrainingConfig(**{**settings, **overrides})
 
 
@@ -405,8 +407,8 @@ def record_art() -> tuple[AdaptiveSurrogate, dict, dict, ARTPlan]:
         current["split_codes"] = [int(p) for p in to_host(locational_code)[to_host(idx)]]
         return split_fn(self, idx, fit, Xv, Fv, Gv, components, evaluator, keys, depth, root, locational_code, *rest)
 
-    def direction_bank(self, rows, lead, V, M, width, keys):
-        bank = bank_fn(self, rows, lead, V, M, width, keys)
+    def direction_bank(self, *args):
+        bank = bank_fn(self, *args)
         current["bank"] = to_host(bank)
         return bank
 
@@ -419,11 +421,11 @@ def record_art() -> tuple[AdaptiveSurrogate, dict, dict, ARTPlan]:
                                          (to_host(w)[j].copy(), float(to_host(z)[j]), float(to_host(sse)[j])))  # fmt: skip
         return w, z, sse
 
-    def soft_refine(self, rows, w0, z0, progress):
-        w, z = soft_fn(self, rows, w0, z0, progress)
+    def soft_refine(self, *args):
+        w, z, moved = soft_fn(self, *args)
         for j, code in enumerate(current["split_codes"]):
             searches[code].final = (to_host(w)[j].copy(), float(to_host(z)[j]))
-        return w, z
+        return w, z, moved
 
     ARTPlan.process_batch, art_plan_module.ClusterFitData, ARTPlan._split = process_batch, fit_data, split
     ARTPlan._direction_bank, ARTPlan._bins_search, ARTPlan._soft_refine = direction_bank, bins_search, soft_refine
@@ -1894,7 +1896,7 @@ def record_steals() -> None:
         s.train(art_initial_points(), art_config(
             atol=STEAL["atol"], max_levels=STEAL["max_levels"], batch_size=STEAL["batch_size"],
             num_initial_clusters=roots, use_work_stealing=stealing, profile_events=True,
-            art=ARTSettings(sample_multiplier=ART_MULTIPLIER, steal_min_load=STEAL["steal_min_load"],
+            art=ARTSettings(sample_multiplier=ART_MULTIPLIER, **ART_SEARCH, steal_min_load=STEAL["steal_min_load"],
                             steal_size=STEAL["steal_size"], roots="grid" if roots > 1 else "box")),
                 Evaluator(f_fn=f_xp))  # fmt: skip
         return s
@@ -1972,7 +1974,7 @@ def art_forest_panel() -> dict:
     """
     s = AdaptiveSurrogate()
     s.train(art_initial_points(), art_config(num_initial_clusters=FOREST_ROOTS,
-                                             art=ARTSettings(sample_multiplier=ART_MULTIPLIER, roots="grid")),
+                                             art=ARTSettings(sample_multiplier=ART_MULTIPLIER, **ART_SEARCH, roots="grid")),
             Evaluator(f_fn=f_xp))  # fmt: skip
     a = {k: to_host(v) for k, v in s.routing.arrays().items()}
     bins = np.asarray(a["root_bins"])
@@ -2122,6 +2124,7 @@ def main() -> None:
         "defaults": {"q_reg_exponent": int(round(np.log10(TrainingConfig(atol=1.0).q_reg))),
                      "segment_chunk": SEGMENT_CHUNK, "n_directions": ARTSettings().n_directions,
                      "n_screened": ARTSettings().n_screened,
+                     "art_affine": AFFINE_ART_DEFAULTS, "art_quadratic": QUADRATIC_ART_DEFAULTS,
                      "walk_max_d": int(re.search(r"#define MAXD (\d+)", kernel_source("hit_and_run")).group(1))},
         "settings": {"afinni": {k: v for k, v in AFINNI_SETTINGS.items() if v is not None},
                      "art": {"sample_multiplier": ART_MULTIPLIER, "node_points": ART_MULTIPLIER * 3,

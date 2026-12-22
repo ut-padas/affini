@@ -18,6 +18,20 @@
     "segment_chunk": 256,
     "n_directions": 6,
     "n_screened": 3,
+    "art_affine": {
+      "sample_multiplier": 50.0,
+      "soft_iters": 200,
+      "soft_temperature": 0.1,
+      "soft_coordinates": "whitened",
+      "moment_directions": false
+    },
+    "art_quadratic": {
+      "sample_multiplier": 10.0,
+      "soft_iters": 40,
+      "soft_temperature": 0.3,
+      "soft_coordinates": "whitened",
+      "moment_directions": true
+    },
     "walk_max_d": 256
   },
   "settings": {

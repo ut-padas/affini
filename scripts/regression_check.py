@@ -131,6 +131,7 @@ def cases():
     }  # fmt: skip
     rs = {"sample_multiplier": 10, "validation_samples": 10}
     yield "art_soft_box", 1, dict(art_base, art=ARTSettings(**rs))
+    yield "art_soft_raw", 1, dict(art_base, art=ARTSettings(**rs, soft_coordinates="raw"))
     yield "art_bins_grid", 2, dict(art_base, art=ARTSettings(**rs, split_search="bins", roots="grid"))
     yield "art_gap_voronoi", 1, dict(art_base, art=ARTSettings(**rs, split_search="gap", roots="voronoi"))
     yield "art_convex_sampling", 1, dict(art_base, art=ARTSettings(sample_multiplier=10, sampling="convex_combination"))

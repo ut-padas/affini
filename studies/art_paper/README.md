@@ -13,6 +13,13 @@ relative tolerances 0.5, 0.2, 0.1, 0.05 (its trees are small, so it goes one tol
 convergence tables (one row per tolerance); every case is in the dimension tables (one block per
 tolerance, one row per d).
 
+**Order of convergence (`order`):** the whitened soft search with the moment directions (`art_quadratic_both`) at
+further tolerances on both functions and on seven more: Dixon-Price, Rastrigin (d = 2, 3 only, since its wells multiply
+tenfold with each dimension) and the five ridge functions, which vary in only k directions. The tolerances
+(`spec.ORDER`) are chosen per function so that each dimension has several trees of more than one leaf. Quadratic leaves
+predict a relative L2 error of order N^(-3/m) in the number of leaves N, with m = min(k, d), or m = d for a function of
+every variable. These cases run on the machine's device, one process each.
+
 | Setting | Value |
 |---|---|
 | Stopping test | pointwise: every training point of a node passes \|f - f_hat\| / \|f\| < tol (`error_metric="pointwise"`, `rtol` only) |

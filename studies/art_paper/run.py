@@ -8,7 +8,7 @@ Plan, run and follow the ART paper's study on one machine.
 The runner is ``studies/common/runner.py`` (resuming, projected costs and skips, shards, failure
 records); this module gives it the study's cases (spec.py). Experiment 2's cases run on the CPU, on
 spec.RANKS[function][d] MPI ranks with one thread each, so construction and test times compare across cases;
-its device cases and Experiment 3's run on one process on the machine's device (the GPU on machines/vista-gh*.toml). Results go to
+its device and order cases and Experiment 3's run on one process on the machine's device (the GPU on machines/vista-gh*.toml). Results go to
 ``<results>/cases/<key>.json`` and logs to ``<results>/logs/``. ``machines/parallel.sh`` runs
 several shards at once on one node.
 """
@@ -43,8 +43,8 @@ def case_args(case: Case, machine: dict) -> list[str]:
 STUDY = runner.Study(
     description=__doc__, case_module="studies.art_paper.case", results="studies/art_paper/output", cases=cases,
     cost_order=cost_order, smoke=smoke_cases, case_args=case_args,
-    # Experiment 2's cases measure CPU ranks; its device cases and Experiment 3's run on one process on the machine's device.
-    cpu_one_thread=lambda case: not {"structure", "device"} & set(case.experiments),
+    # Experiment 2's cases measure CPU ranks; its device and order cases and Experiment 3's run on one process on the machine's device.
+    cpu_one_thread=lambda case: not {"structure", "device", "order"} & set(case.experiments),
 )  # fmt: skip
 
 

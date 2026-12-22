@@ -7,7 +7,9 @@ minimum is 1, at d = 2, 3, 5, 10 and relative tolerances 0.5, 0.2, 0.1, and on s
 Gaussian mixture on [-1, 1]^d at tolerances 0.5, 0.2, 0.1, 0.05. The 5-D cases at each function's
 tolerances are the convergence table; every case is in the dimension table, one column per tolerance.
 The same grid runs again with the whitened soft search and the moment directions (DEVICE_METHODS, tagged
-"device") on one process on the machine's device, so a GPU node builds it.
+"device") on one process on the machine's device, so a GPU node builds it. ORDER adds the cases that measure the order of
+convergence on every function (tagged "order", same methods and device): Experiment 3's functions, Dixon-Price and
+Rastrigin at d = 2, 3, 5, 10 over four tolerances where they fit, and tighter tolerances for the first two functions.
 
 Experiment 3 (structure): the same ART on functions with a known active subspace, embedded in [-1, 1]^d
 by a fixed random rotation, so d grows at fixed k: src.problems' wave (k = 1) and the two-crease
@@ -58,6 +60,22 @@ FUNCTIONS = {
     "gaussian_ridge": Function("Gaussian ridge", (-1.0, 1.0), 1.0, (), ()),
     # cos(2 t) + 1.5 with t = q^T x + CURVED_RIDGE_C (r^T x)^2, r orthogonal to q; minimum 0.5 like the wave
     "curved_ridge": Function("Curved ridge", (-1.0, 1.0), 0.5, (), ()),
+    # src.problems' (x_1 - 1)^2 + sum_j j (2 x_j^2 - x_(j-1))^2 on Rosenbrock's box, and Rastrigin on its usual one; both have minimum 0
+    "dixon_price": Function("Dixon-Price", (-2.0, 3.0), 0.0, (), ()),
+    "rastrigin": Function("Rastrigin", (-5.12, 5.12), 0.0, (), ()),
+}
+# The order of convergence, with DEVICE_METHODS on the machine's device: per function, blocks of (dimensions, relative
+# tolerances). Rastrigin stops at d = 3: its wells multiply about tenfold with each dimension, and each needs its own leaves.
+ORDER = {
+    "gaussian_mixture": (((2, 3, 5, 10), (0.02, 0.01)),),
+    "rosenbrock": (((2, 3, 5), (0.05, 0.02)),),
+    "wave": (((2, 3, 5, 10), (0.02, 0.01, 0.005, 0.002)),),
+    "near_ridge": (((2, 3, 5, 10), (0.02, 0.01, 0.005, 0.002)),),
+    "crease": (((2, 3, 5, 10), (0.05, 0.02, 0.01, 0.005)),),
+    "curved_ridge": (((2, 3, 5, 10), (0.02, 0.01, 0.005, 0.002)),),
+    "gaussian_ridge": (((2, 3, 5, 10), (0.05, 0.02, 0.01, 0.005)),),
+    "dixon_price": (((2, 3, 5), (0.5, 0.2, 0.1, 0.05)), ((10,), (0.5, 0.2))),
+    "rastrigin": (((2, 3), (0.5, 0.2, 0.1, 0.05)),),
 }
 # Experiment 2's grid again with these methods, on one process on the machine's device (a GPU node's card).
 DEVICE_METHODS = ("art_quadratic_both",)
@@ -105,7 +123,9 @@ METHODS = {
 ERROR_METRIC = "pointwise"
 MAX_LEVELS = 50
 # ARTSettings fields the study sets; every other field keeps the library's default.
-ART = {"soft_temperature": 0.3, "soft_iters": 40, "sample_multiplier": 10, "min_side_fraction": 0.05, "min_side_points": 1}
+# The search is the plain one unless a method (METHODS) says otherwise.
+ART = {"soft_temperature": 0.3, "soft_iters": 40, "sample_multiplier": 10, "min_side_fraction": 0.05, "min_side_points": 1,
+       "soft_coordinates": "raw", "moment_directions": False}  # fmt: skip
 # MPI ranks per case by dimension, one CPU thread each; the engine's work stealing spreads the tree's nodes over
 # them. The rank count sets the build time, not the tree (the same queries and leaves on 1 to 64 ranks at d = 3, 5
 # and 10). On a loaded Grace node the 5-D tol 0.1 case built fastest on 16 ranks (4.4x one rank, slower from 32 on),
@@ -150,6 +170,9 @@ def cases() -> list[Case]:
                 tags = ("dimension", "convergence") if d == CONVERGENCE_D else ("dimension",)
                 out += [Case(name, d, tol, s, "art_quadratic", RANKS[name][d], experiments=tags) for s in SEEDS]
                 out += [Case(name, d, tol, s, m, 1, experiments=(*tags, "device")) for s in SEEDS for m in DEVICE_METHODS]
+    for name, blocks in ORDER.items():
+        out += [Case(name, d, tol, s, m, 1, experiments=("order",))
+                for dims, tolerances in blocks for d in dims for tol in tolerances for s in SEEDS for m in DEVICE_METHODS]  # fmt: skip
     for name, (dims, tolerances, methods) in STRUCTURE.items():
         out += [Case(name, d, tol, s, method, 1, experiments=("structure",))
                 for d in dims for tol in tolerances for s in SEEDS for method in methods]  # fmt: skip

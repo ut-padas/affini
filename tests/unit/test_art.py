@@ -473,7 +473,7 @@ def test_energy_direction_is_the_quartic_ridges_normal_which_the_residuals_momen
     g = rng.standard_normal((n, d))
     U = 0.5 + 0.4 * g / np.linalg.norm(g, axis=1)[:, None] * rng.random((n, 1)) ** (1 / d)
     Y = np.stack([(U - 0.5) @ a, 0.5 * (U[:, 1] - 0.5)], axis=1) ** np.array([4, 2])
-    plan = _quadratic_plan(d=d)
+    plan = _quadratic_plan(d=d, moment_directions=False)
     from src.art import SplitRows
 
     quad = SplitRows(xp.asarray(U), xp.asarray(Y), plan.model.features(xp.asarray(U)), xp.zeros(n, dtype=xp.int64),
