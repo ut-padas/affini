@@ -13,6 +13,7 @@ from src.art.constants import (
     ACCEPTED,
     FAILED,
     INSUFFICIENT_SAMPLING,
+    LEVEL_SET_PER_DIMENSION,
     MAX_DEPTH,
     MAX_DEPTH_LIMIT,
     NOT_PERFORMED,
@@ -127,6 +128,10 @@ class ARTPlan:
         # The split searches rank and move planes with the affine proxy (_search_rows) instead of the leaf model.
         start = s.affine_search_from
         self.affine_proxy = start is not None and self.n_coefficients >= start and self.n_coefficients != d + 1
+        # The split strategy's curvature estimate suggests directions to the split search. It needs points in every
+        # direction, so they grow with d, but at most half a node's, or they would stop being the ones that trace a
+        # level set. A node of convex sampling has no fixed size, and keeps the strategy's own count.
+        self.splitter = config.components().split_strategy.with_min_level_set(min(LEVEL_SET_PER_DIMENSION * d, self.n_target // 2))
         self.n_val = int(s.validation_samples)
         minimum = max(self.n_coefficients, s.min_side_points, math.ceil(s.min_side_fraction * self.n_target))
         if not self.convex_sampling and self.n_target < 2 * minimum:
@@ -467,7 +472,7 @@ class ARTPlan:
     def _propose(self, data: SplitData, U: Array, components, keys: Array, progress) -> tuple[Array, Array]:
         """Planes ``(w, z)`` in ``u`` for every node of ``data`` (invalid ones are caught by the caller)."""
         mode = self.settings.split_search
-        V, M = self._metric_basis(data, components.split_strategy)
+        V, M = self._metric_basis(data, self.splitter)
         width = xp.asarray(self.domain.width)
         lead = unit_rows(det_einsum("kij,kj->ki", M, V[:, :, -1]) * width)  # scores (x - c)^T M v, in u
         if mode == "gap":

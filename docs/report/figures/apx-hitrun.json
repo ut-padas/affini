@@ -3,21 +3,21 @@
   "max_walk_steps": 80,
   "new_points": 900,
   "steps": 18000,
-  "max_ratio": 76,
+  "max_ratio": 82,
   "max_ratio_depth": 5,
   "depth": 5,
   "above_tau": 10,
   "nodes": 31,
   "deep": {
     "atol": 0.01,
-    "nodes": 2697,
-    "leaves": 1349,
+    "nodes": 2653,
+    "leaves": 1327,
     "depth": 14,
-    "median_deepest": "1212",
-    "max_ratio": "12088",
+    "median_deepest": "1426",
+    "max_ratio": "18145",
     "above_tau_percent": 99,
     "steps_per_point": 20.01,
-    "recovery_chains": 2
+    "recovery_chains": 8
   },
   "child": {
     "code": "10",

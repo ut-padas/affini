@@ -64,6 +64,25 @@ def test_roots_and_plans_work_beyond_numpys_64_dimensions(kind):
     ARTPlan(cfg, d, 1, Domain(np.zeros(d), np.ones(d)), roots)
 
 
+@pytest.mark.parametrize(
+    "d,art,points",
+    [
+        (40, {}, 800),  # 20 d of the 2050 points of an affine node
+        (40, {"sample_multiplier": 10}, 205),  # half of 410 points
+        (2, {"sample_multiplier": 10}, 15),  # half of 30: the strategy's own 33 holds
+        (40, {"sampling": "convex_combination"}, 0),  # nodes of no fixed size
+    ],
+)
+def test_the_curvature_level_set_grows_with_the_dimension_up_to_half_a_node(d, art, points):
+    from src.art import ARTPlan
+    from src.config import TrainingConfig
+
+    cfg = TrainingConfig(algorithm="art", atol=1e-2, domain=(np.zeros(d), np.ones(d)), art=art)
+    plan = ARTPlan(cfg, d, 1, Domain(np.zeros(d), np.ones(d)), Roots.build("box", d, 1))
+    assert plan.splitter.settings()["min_level_set"] == points
+    assert cfg.components().split_strategy.settings()["min_level_set"] == 0  # the configuration's own component is untouched
+
+
 def test_hit_and_run_stays_in_the_polytope_and_is_near_uniform():
     """Lower triangle u0 + u1 <= 1 of the unit square: mean (1/3, 1/3)."""
     domain, roots = Domain(np.zeros(2), np.ones(2)), Roots.build("box", 2, 1)

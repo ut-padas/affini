@@ -95,6 +95,33 @@ def test_split_direction_follows_curvature(strategy, axis):
     assert gap[axis] > 1.5 and gap[1 - axis] < 0.2, gap
 
 
+def test_min_level_set_keeps_the_metric_finite_in_every_direction():
+    """With fewer level-set points than dimensions their scatter is singular and the metric blows up along the missed directions."""
+    d, n = 40, 2000
+    rng = np.random.default_rng(3)
+    X = rng.uniform(-1, 1, (n, d))
+    c = X.mean(axis=0, keepdims=True)
+    curved = lambda x: (x**2).sum(axis=1, keepdims=True)  # the same curvature in every direction  # noqa: E731
+    data = SplitData(
+        X=xp.asarray(X), F=xp.asarray(curved(X)), G=None, labels=xp.zeros(n, dtype=xp.int64), counts=xp.asarray([n]),
+        centroids=xp.asarray(c), f_c=xp.asarray(curved(c)), g_c=None, hessian_fn=None,
+    )  # fmt: skip
+
+    def spread(strategy):
+        values = np.linalg.eigvalsh(to_host(strategy.metric(data)[0])[0])
+        return values[-1] / values[0]
+
+    assert spread(CovarianceHessianSplit(min_level_set=20 * d)) < 3
+    assert spread(CovarianceHessianSplit()) > 1e3
+
+
+def test_min_level_set_only_raises_the_fixed_count():
+    data = _data([600, 500])
+    fixed, floor, raised = (CovarianceHessianSplit(min_pts_per_cluster=300, min_level_set=k).metric(data)[0] for k in (0, 100, 120))
+    np.testing.assert_array_equal(to_host(fixed), to_host(floor))  # 300 // 3 = 100
+    assert not np.array_equal(to_host(fixed), to_host(raised))
+
+
 def test_missing_inputs_raise():
     with pytest.raises(RuntimeError, match="per-point gradients"):
         GradientLSQHessianSplit().split(_data([500], with_g=False))

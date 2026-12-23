@@ -623,8 +623,12 @@ smaller worst error than the cut across the longest direction.
   $Nmin = 100$ it is 33 points, so for $d > 33$ the level set cannot span every direction
   and $Sigma$ is singular. The code floors the eigenvalues of $Sigma$ at $10^(-12)$, so the
   directions that the level set never reached get the largest weight in
-  $absH^(1 slash 2)$ instead of none. To avoid this, raise `min_pts_per_cluster` with the
-  dimension. The default, `default_min_pts_per_cluster`, gives $100 dot 1.3^d$.
+  $absH^(1 slash 2)$ instead of none. To avoid this in AFINNI, raise `min_pts_per_cluster` with the
+  dimension. The default, `default_min_pts_per_cluster`, gives $100 dot 1.3^d$. ART's nodes
+  hold a multiple of their $p > d$ coefficients, so ART takes
+  $N_"cov" = max(floor(Nmin slash 3), min(20 d, floor(n slash 2)))$ points, with $n$ the points of
+  a node. Its level set then spans every direction at any $d$, and stays at most half of a node with
+  $n >= 2 floor(Nmin slash 3)$.
 ]
 
 #implementation(title: [In the code])[

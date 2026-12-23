@@ -128,6 +128,10 @@ class SplitStrategy(ABC):
         """Constructor arguments, so ``SPLIT_STRATEGIES.create((name, settings))`` rebuilds it."""
         return {"cut": self.cut}
 
+    def with_min_level_set(self, points: int) -> "SplitStrategy":
+        """This strategy with at least ``points`` points behind its curvature estimate; itself when it estimates none from a level set."""
+        return self
+
     @abstractmethod
     def metric(self, data: SplitData) -> tuple[Array, Array]:
         """
@@ -197,9 +201,13 @@ class CovarianceHessianSplit(SplitStrategy):
     The Taylor expansion at each centroid uses either the gradient at the centroid
     (``gradient="centroid"``) or a least-squares gradient (``g^`` in the companion) fitted on
     the ``max(2 d, min_pts_per_cluster // 4)`` points nearest the centroid
-    (``gradient="local_lsq"``). The ``min_pts_per_cluster // 3`` points with the smallest
-    Taylor error (``N_cov`` in the companion) estimate the level set, and the inverse
-    of their scatter matrix is used as |H| (the manuscript's Theorem 2.2).
+    (``gradient="local_lsq"``). The ``max(min_pts_per_cluster // 3, min_level_set)``
+    points with the smallest Taylor error (``N_cov`` in the companion) estimate the level set, and
+    the inverse of their scatter matrix is used as |H| (the manuscript's Theorem 2.2). That matrix
+    has rank at most ``N_cov``: with fewer points than dimensions it says nothing about the
+    directions they miss, so ART, whose nodes grow with d, sets ``min_level_set``. The points must also
+    stay a part of the cluster: all of them give its own covariance, and M C M is then the identity,
+    which has no leading direction.
     """
 
     name = "covariance_hessian"
@@ -210,12 +218,14 @@ class CovarianceHessianSplit(SplitStrategy):
         gradient: Literal["centroid", "local_lsq"] = "local_lsq",
         min_pts_per_cluster: int = 100,
         cut: Literal["median", "sign"] = "median",
+        min_level_set: int = 0,
     ):
         super().__init__(cut)
         if gradient not in ("centroid", "local_lsq"):
             raise ValueError(f"gradient must be 'centroid' or 'local_lsq'; got {gradient!r}.")
         self.gradient = gradient
         self.min_pts_per_cluster = int(min_pts_per_cluster)
+        self.min_level_set = int(min_level_set)
         self.needs_centroid_grad = gradient == "centroid"
 
     def settings(self):
@@ -223,7 +233,11 @@ class CovarianceHessianSplit(SplitStrategy):
             "gradient": self.gradient,
             "min_pts_per_cluster": self.min_pts_per_cluster,
             "cut": self.cut,
+            "min_level_set": self.min_level_set,
         }
+
+    def with_min_level_set(self, points):
+        return CovarianceHessianSplit(**{**self.settings(), "min_level_set": max(self.min_level_set, points)})
 
     def metric(self, data):
         K, d, fd = len(data.counts), data.X.shape[1], data.F.shape[1]
@@ -252,7 +266,7 @@ class CovarianceHessianSplit(SplitStrategy):
             )  # (N,)
 
         # Points where the Taylor expansion is (nearly) exact trace out a level set.
-        n_est_cov = max(1, self.min_pts_per_cluster // 3)  # N_cov in the companion
+        n_est_cov = max(1, self.min_pts_per_cluster // 3, self.min_level_set)  # N_cov in the companion
         level_set = get_n_smallest_per_block(taylor_err, data.labels, n_est_cov)
         H_inv, _ = run_fused_stats(
             data.X[level_set],
