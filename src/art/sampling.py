@@ -6,8 +6,9 @@ import numpy as np
 
 from src import IS_CUPY_BACKEND, Array, kernels, xp
 from src.art.geometry import Domain, Roots
-from src.art.rng import GOLDEN, MIX1, MIX2, counter_uniform_pairs
+from src.art.rng import GOLDEN, counter_uniform_pairs
 from src.art.split_search import segment_sum
+from src.art.walk_cpu import hr_walk_cpu
 from src.components.sampling import ClusterPoints, Sampler
 from src.numerics import (
     det_einsum,
@@ -283,11 +284,11 @@ class HitAndRunSampler(Sampler):
         U = xp.ascontiguousarray(U, dtype=xp.float64).copy()
         bad = xp.zeros(n, dtype=bool)
         if n and not IS_CUPY_BACKEND:  # the same walk as a serial Numba loop
-            _cpu_hr_walk()(U, bad, labels.astype(np.int64), draw.astype(np.int64), geo.keys.astype(np.uint64), cons, root,
-                           np.ascontiguousarray(self._lo, dtype=np.float64), np.ascontiguousarray(self._hi, dtype=np.float64),
-                           C, d, int(cons.shape[1]), self.roots.n_roots if self.roots.is_voronoi else 0, (d + 1) // 2,
-                           int(coordinate), t_from, t_to, self._start_hashes + 1 + self.max_walk_steps * self._step_hashes,
-                           self._start_hashes + 1, np.uint64((purpose << 56) + GOLDEN % 2**56), self.FEASIBILITY_TOL)  # fmt: skip
+            hr_walk_cpu(U, bad, labels.astype(np.int64), draw.astype(np.int64), geo.keys.astype(np.uint64), cons, root,
+                        np.ascontiguousarray(self._lo, dtype=np.float64), np.ascontiguousarray(self._hi, dtype=np.float64),
+                        C, d, int(cons.shape[1]), self.roots.n_roots if self.roots.is_voronoi else 0, (d + 1) // 2,
+                        int(coordinate), t_from, t_to, self._start_hashes + 1 + self.max_walk_steps * self._step_hashes,
+                        self._start_hashes + 1, np.uint64((purpose << 56) + GOLDEN % 2**56), self.FEASIBILITY_TOL)  # fmt: skip
         elif n:
             _hr_kernel()(((n + 127) // 128,), (128,), (
                 U, bad, labels.astype(xp.int64), draw.astype(xp.int64), geo.keys.astype(xp.uint64), cons, root,
@@ -349,134 +350,6 @@ def _hr_kernel():
     if _HR_KERNEL is None:
         _HR_KERNEL = kernels.module("hit_and_run").get_function("hr_walk")
     return _HR_KERNEL
-
-
-_CPU_HR_WALK = None
-
-
-def _cpu_hr_walk():
-    """
-    ``hr_walk`` (kernels/hit_and_run.cu) as a serial Numba loop over chains, compiled on first use:
-    the same direction, chords, feasibility checks and counter-stream uniforms, statement for
-    statement, so CPU and GPU walks agree up to rounding. Serial for the reason given in
-    ``_cpu_soft_gates``.
-    """
-    global _CPU_HR_WALK
-    if _CPU_HR_WALK is None:
-        import numba as nb
-
-        m1, m2 = np.uint64(MIX1), np.uint64(MIX2)
-
-        @nb.njit(cache=True, error_model="numpy")  # IEEE inf/NaN on division by zero, as NumPy and CUDA
-        def mix(z):  # pragma: no cover - compiled
-            z = (z ^ (z >> np.uint64(30))) * m1
-            z = (z ^ (z >> np.uint64(27))) * m2
-            return z ^ (z >> np.uint64(31))
-
-        @nb.njit(cache=True, error_model="numpy")  # IEEE inf/NaN on division by zero, as NumPy and CUDA
-        def walk(U, bad, labels, draw, keys, cons_all, root, lo_all, hi_all, C, d, h, R, q, coordinate, t_from, t_to,
-                 block, base, tag, tol):  # pragma: no cover - compiled  # fmt: skip
-            g = np.empty(d)
-            r = np.empty(2 * q + 2)
-            for i in range(U.shape[0]):
-                u = U[i]
-                k, rt = labels[i], root[i]
-                cons, lo, hi = cons_all[k], lo_all[rt], hi_all[rt]
-                bd = False
-                for t in range(t_from, t_to):
-                    ctr0 = draw[i] * block + base + t * (q + 1)
-                    for p in range(q + 1):
-                        z = mix(keys[k] ^ mix(np.uint64(ctr0 + p) + tag))
-                        r[2 * p] = (np.float64(z >> np.uint64(32)) + 0.5) * 2.3283064365386963e-10
-                        r[2 * p + 1] = (np.float64(z & np.uint64(0xFFFFFFFF)) + 0.5) * 2.3283064365386963e-10
-                    if coordinate:
-                        for j in range(d):
-                            g[j] = 1.0 if j == t % d else 0.0
-                    else:
-                        for p in range(q):
-                            radius, angle = np.sqrt(-2.0 * np.log(r[p])), 2.0 * np.pi * r[q + p]
-                            g[p] = radius * np.cos(angle)
-                            if q + p < d:
-                                g[q + p] = radius * np.sin(angle)
-                        nn = 0.0
-                        for j in range(d):
-                            nn += g[j] * g[j]
-                        nn = np.sqrt(nn)
-                        for j in range(d):
-                            g[j] /= nn
-                    t_min, t_max = -np.inf, np.inf
-                    for j in range(d):
-                        a, c = (lo[j] - u[j]) / g[j], (hi[j] - u[j]) / g[j]
-                        if coordinate and g[j] == 0.0:
-                            a, c = -np.inf, np.inf
-                        lo_t, hi_t = np.fmin(a, c), np.fmax(a, c)
-                        t_min = lo_t if j == 0 else (np.nan if np.isnan(t_min) or np.isnan(lo_t) else max(t_min, lo_t))
-                        t_max = hi_t if j == 0 else (np.nan if np.isnan(t_max) or np.isnan(hi_t) else min(t_max, hi_t))
-                    up, dn = np.inf, -np.inf
-                    for kk in range(h):
-                        a = cons[kk]
-                        sdot, ag = 0.0, 0.0
-                        for j in range(d):
-                            sdot += a[j] * u[j]
-                            ag += a[j] * g[j]
-                        slack = a[d] - sdot
-                        if slack < -tol * (1.0 + abs(a[d])):
-                            bd = True
-                        ratio = np.nan if np.isnan(slack) else max(slack, 0.0) / ag
-                        if ag > 0:
-                            up = np.nan if np.isnan(up) or np.isnan(ratio) else min(up, ratio)
-                        elif ag < 0:
-                            dn = np.nan if np.isnan(dn) or np.isnan(ratio) else max(dn, ratio)
-                    for rr in range(R):
-                        if rr == rt:
-                            continue
-                        nrm, sdot, ag = 0.0, 0.0, 0.0
-                        for j in range(d):
-                            nrm += (C[rr, j] - C[rt, j]) ** 2
-                        nrm = np.sqrt(nrm)
-                        for j in range(d):
-                            nj = (C[rr, j] - C[rt, j]) / nrm
-                            sdot += nj * (u[j] - C[rt, j])
-                            ag += nj * g[j]
-                        slack = 0.5 * nrm - sdot
-                        if slack < -tol:
-                            bd = True
-                        ratio = np.nan if np.isnan(slack) else max(slack, 0.0) / ag
-                        if ag > 0:
-                            up = np.nan if np.isnan(up) or np.isnan(ratio) else min(up, ratio)
-                        elif ag < 0:
-                            dn = np.nan if np.isnan(dn) or np.isnan(ratio) else max(dn, ratio)
-                    if h > 0 or R > 0:
-                        t_max = np.nan if np.isnan(t_max) or np.isnan(up) else min(t_max, up)
-                        t_min = np.nan if np.isnan(t_min) or np.isnan(dn) else max(t_min, dn)
-                    if not (np.isfinite(t_min) and np.isfinite(t_max) and t_min <= t_max):
-                        bd = True
-                    if not bd:
-                        step = t_min + (t_max - t_min) * r[2 * q]
-                        for j in range(d):
-                            u[j] += step * g[j]
-                for kk in range(h):  # the returned endpoint too
-                    a = cons[kk]
-                    sdot = 0.0
-                    for j in range(d):
-                        sdot += a[j] * u[j]
-                    if a[d] - sdot < -tol * (1.0 + abs(a[d])):
-                        bd = True
-                for rr in range(R):
-                    if rr == rt:
-                        continue
-                    nrm, sdot = 0.0, 0.0
-                    for j in range(d):
-                        nrm += (C[rr, j] - C[rt, j]) ** 2
-                    nrm = np.sqrt(nrm)
-                    for j in range(d):
-                        sdot += ((C[rr, j] - C[rt, j]) / nrm) * (u[j] - C[rt, j])
-                    if 0.5 * nrm - sdot < -tol:
-                        bd = True
-                bad[i] = bd
-
-        _CPU_HR_WALK = walk
-    return _CPU_HR_WALK
 
 
 def _per_node_sum(values: Array, n_new: Array) -> Array:

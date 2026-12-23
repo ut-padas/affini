@@ -1041,6 +1041,13 @@ def test_soft_search_drops_stopped_nodes_without_changing_any_result(plane_featu
     assert batch[2].any() and not batch[2][5]
 
 
+def test_the_cpu_walk_can_be_cached_on_disk():
+    """A jitted closure is recompiled, and cached under a new name, in every process."""
+    from src.art.walk_cpu import hr_walk_cpu
+
+    assert hr_walk_cpu.py_func.__closure__ is None
+
+
 def test_whitened_soft_search_without_steps_keeps_the_bins_plane_exactly():
     rows, _ = _anisotropic_rows(np.random.default_rng(1))
     plan = _whitened_plan(soft_iters=0)
