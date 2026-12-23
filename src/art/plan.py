@@ -788,6 +788,11 @@ class ARTPlan:
         whether each node kept a step. A child may have fewer than p rows until top-up, so there is
         no hard refit. On the affine proxy the plane feature's length is the node's spread along
         the start plane, held for the whole search so the objective stays one function of ``(w, z)``.
+
+        Nodes stop after very different numbers of steps, so the loop works on the nodes still
+        searching: whenever fewer than half of the nodes it holds are active, it keeps only those
+        (``SplitRows.subset``), and the CPU's line search narrows to the nodes still waiting for a
+        step by the same rule. Halving bounds all the copies of a search by one copy of its rows.
         """
         s_cfg = self.settings
         delta = s_cfg.soft_weight_floor
@@ -814,13 +819,28 @@ class ARTPlan:
 
         reasons = ("soft_nonfinite", "soft_gate_saturated", "soft_gradient_converged", "soft_line_search_stalled")
         stops = xp.zeros(len(reasons), dtype=xp.uint64)  # summed on the device, read once at the end
-        if minimum is None:
-            minimum = self.minimum_side(rows.counts)
+        minimum = xp.broadcast_to(self.minimum_side(rows.counts) if minimum is None else minimum, n.shape)
         last_w, last_z = w0, z0
         fallback, moved = xp.zeros_like(active), xp.zeros_like(active)
+        # ``rows`` and the per-node arrays shrink to ``nodes``; ``found`` holds every node's outcome.
+        every, nodes = rows, xp.arange(int(n.shape[0]))
+        found = (w0.copy(), z0.copy(), fallback.copy(), moved.copy())
+
+        def store() -> None:
+            for whole, part in zip(found, (last_w, last_z, fallback, moved), strict=True):
+                whole[nodes] = part
+
         for it in range(s_cfg.soft_iters + 1):
-            if not bool(xp.any(active)):
+            n_active = int(xp.sum(active))  # the iteration's one host read
+            if not n_active:
                 break
+            if 2 * n_active < int(nodes.shape[0]):
+                store()
+                on = xp.nonzero(active)[0]
+                rows, _ = rows.subset(on)
+                nodes, w, z, T, n, minimum, active, last_w, last_z, fallback, moved = (
+                    a[on] for a in (nodes, w, z, T, n, minimum, active, last_w, last_z, fallback, moved))  # fmt: skip
+                lab = rows.labels
             if it:
                 # Both backends leave only nodes that accepted a step active. Allow the
                 # optimizer to cross an infeasible region and return to feasibility.
@@ -847,16 +867,23 @@ class ARTPlan:
             margin = gap + 64 * eps * (xp.abs(J) + 1e-300)
             finite = xp.isfinite(J) & xp.isfinite(gap) & xp.isfinite(gn2)
             taken = xp.zeros_like(active)
+            tried, trial_rows, trial_obj = xp.arange(int(n.shape[0])), rows, obj
             for _ in range(12):
-                if not bool(xp.any(active & finite & ~taken)):
+                waiting = active & finite & ~taken
+                n_waiting = int(xp.sum(waiting))
+                if not n_waiting:
                     break  # every node has stepped; further halvings could not accept anything
-                w_t = unit_rows(w - alpha[:, None] * g_w)
-                z_t = z - alpha * g_z
-                Ft = frozen_loss(rows, obj, w_t, z_t, T, delta)
-                accept = active & finite & ~taken & (Ft <= J - 1e-4 * alpha * gn2) & (J - Ft > margin)
-                w = xp.where(accept[:, None], w_t, w)
-                z = xp.where(accept, z_t, z)
-                taken = taken | accept
+                if 2 * n_waiting < len(tried):
+                    tried = xp.nonzero(waiting)[0]
+                    trial_rows, at = rows.subset(tried, fits=False)
+                    trial_obj = obj.subset(tried, at)
+                a, Jt = alpha[tried], J[tried]
+                w_t = unit_rows(w[tried] - a[:, None] * g_w[tried])
+                z_t = z[tried] - a * g_z[tried]
+                Ft = frozen_loss(trial_rows, trial_obj, w_t, z_t, T[tried], delta)
+                accept = waiting[tried] & (Ft <= Jt - 1e-4 * a * gn2[tried]) & (Jt - Ft > margin[tried])
+                stepped = tried[accept]
+                w[stepped], z[stepped], taken[stepped] = w_t[accept], z_t[accept], True
                 alpha = alpha * 0.5
             stopped = active & ~taken
             saturated = finite & (sp_sum / n < 1e-6)
@@ -868,8 +895,11 @@ class ARTPlan:
             self.counters[name] += int(count)
         self.counters["soft_iteration_limit"] += int(xp.sum(active))
 
+        store()
+        last_w, last_z, fallback, moved = found
         self.counters["soft_fallback"] += int(xp.sum(fallback))
         # Snap to the first right-side score without changing the selected partition.
-        s = plane_scores(rows.U, last_w[lab])
-        z_h = -reduce_max_1d(xp.where(s >= last_z[lab], -s, -xp.inf), rows.starts)
+        lab = every.labels
+        s = plane_scores(every.U, last_w[lab])
+        z_h = -reduce_max_1d(xp.where(s >= last_z[lab], -s, -xp.inf), every.starts)
         return last_w, xp.where(ok0, z_h, z0), moved

@@ -996,6 +996,51 @@ def test_whitened_soft_search_is_affine_invariant_and_its_cut_reproduces_the_whi
     np.testing.assert_array_equal(np.sum(host(mapped.U) * wm[lab], axis=1) >= zm[lab], right)
 
 
+@pytest.mark.parametrize("plane_feature", [False, True])
+def test_soft_search_drops_stopped_nodes_without_changing_any_result(plane_feature, monkeypatch):
+    """A batch whose nodes stop after different numbers of steps gives each node the bits of searching it alone."""
+    from src.art import SplitRows
+
+    rng = np.random.default_rng(3)
+    k, d, counts = 12, 3, np.array([60, 75, 90] * 4)
+    lab = np.repeat(np.arange(k), counts)
+    U = rng.random((len(lab), d))
+    a = rng.normal(size=(k, d))
+    a /= np.linalg.norm(a, axis=1, keepdims=True)
+    t = np.sum((U - 0.5) * a[lab], axis=1)
+    # Half of the nodes are zero, so they stop at once; the others search on, and stop at different steps.
+    Y = np.where(lab % 4 == 0, np.abs(t), np.where(lab % 4 == 1, np.tanh(9 * t), 0.0))[:, None] * 50
+    Phi = np.c_[U, np.ones(len(U))]
+    w0, z0 = np.tile(np.eye(d)[0], (k, 1)), np.full(k, 0.45)
+    z0[5] = np.nan  # a node without a start plane is never active
+
+    def search(nodes):
+        m = np.isin(lab, nodes)
+        center = np.stack([U[lab == i].mean(axis=0) for i in nodes]) if plane_feature else None
+        rows = SplitRows(xp.asarray(U[m]), xp.asarray(Y[m]), xp.asarray(Phi[m]), xp.asarray(np.searchsorted(nodes, lab[m])),
+                         xp.asarray(counts[nodes]), center=None if center is None else xp.asarray(center))  # fmt: skip
+        if plane_feature:
+            rows.spread = xp.asarray(np.stack([np.linalg.cholesky(np.cov(U[lab == i].T)).T for i in nodes]))
+        plan = _whitened_plan(soft_iters=400)
+        return [host(x) for x in plan._soft_refine(rows, xp.asarray(w0[nodes]), xp.asarray(z0[nodes]), None)], plan.counters
+
+    sizes, subset = [], SplitRows.subset
+
+    def recorded(self, nodes, *, fits=True):
+        sizes.append((int(self.counts.shape[0]), int(nodes.shape[0]), fits))
+        return subset(self, nodes, fits=fits)
+
+    monkeypatch.setattr(SplitRows, "subset", recorded)
+    batch, counters = search(np.arange(k))
+    assert any(fits for _, _, fits in sizes), "no node was dropped: the test covers nothing"
+    assert all(2 * kept < held for held, kept, _ in sizes)
+    alone = [search(np.array([i])) for i in range(k)]
+    for j, name in enumerate(("w", "z", "moved")):
+        np.testing.assert_array_equal(batch[j], np.concatenate([r[0][j] for r in alone]), err_msg=name)
+    assert counters == {key: sum(r[1][key] for r in alone) for key in counters}
+    assert batch[2].any() and not batch[2][5]
+
+
 def test_whitened_soft_search_without_steps_keeps_the_bins_plane_exactly():
     rows, _ = _anisotropic_rows(np.random.default_rng(1))
     plan = _whitened_plan(soft_iters=0)

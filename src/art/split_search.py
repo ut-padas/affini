@@ -60,14 +60,37 @@ class SplitRows:
     groups: list = field(init=False)  # NumPy: (node ids (g,), row ids (g, c)) per distinct count c
 
     def __post_init__(self) -> None:
-        self.starts = xp.r_[0, xp.cumsum(self.counts)[:-1]]
+        self._index_nodes()
         tr = segment_sum(xp.sum(self.Phi**2, axis=1), self.starts)
         self.lam = self.ridge * tr / self.Phi.shape[1] + (1e-300 if self.ridge > 0 else 0.0)
+
+    def _index_nodes(self) -> None:
+        """Derive the node layout from ``counts`` and gather the feature and output blocks of the CPU sums."""
+        self.starts = xp.r_[0, xp.cumsum(self.counts)[:-1]]
         self.groups = [] if IS_CUPY_BACKEND else count_groups(self.counts, self.starts)
-        self._blocks = {id(a): [a[rows] for _, rows in self.groups] for a in (self.Phi, self.Y)}
+        self._blocks = {id(a): [a[rows] for _, rows in self.groups] for a in (self.Phi, self.Y) if a is not None}
         if IS_CUPY_BACKEND:  # the kernels index with int64 labels; the chunk layout is shared by every sum
             self.labels = self.labels.astype(xp.int64, copy=False)
             self._layout = segment_layout(self.starts, self.counts)
+
+    def subset(self, nodes: Array, *, fits: bool = True) -> tuple["SplitRows", Array]:
+        """
+        The rows of ``nodes`` (increasing positions) alone, and those rows' positions here. Every sum
+        and solve is per node, over the same rows in the same order, so each node's results keep
+        their bits; ``lam`` is copied rather than recomputed. ``fits=False`` leaves out the
+        features and outputs, for ``frozen_loss``, which only moves the gates.
+        """
+        kept = xp.zeros(int(self.counts.shape[0]), dtype=bool)
+        kept[nodes] = True
+        at = xp.nonzero(kept[self.labels])[0]
+        out = copy.copy(self)
+        out.U = self.U[at]
+        out.Y, out.Phi = (self.Y[at], self.Phi[at]) if fits else (None, None)
+        out.labels = (xp.cumsum(kept) - 1)[self.labels[at]]
+        out.counts, out.lam = self.counts[nodes], self.lam[nodes]
+        out.center, out.spread, out.scale = (None if a is None else a[nodes] for a in (self.center, self.spread, self.scale))
+        out._index_nodes()
+        return out, at
 
     def at_plane(self, w: Array) -> tuple["SplitRows", Array, Array]:
         """
@@ -381,6 +404,12 @@ class SoftObjective(NamedTuple):
     scale: Array | None = None
     e: Array | None = None
     b: Array | None = None
+
+    def subset(self, nodes: Array, at: Array) -> "SoftObjective":
+        """The objective of ``nodes`` alone, whose rows are ``at`` (``SplitRows.subset``)."""
+        per_row = ("rL", "rR", "score", "e")
+        return SoftObjective(**{name: None if a is None else a[at if name in per_row else nodes]
+                                for name, a in self._asdict().items()})  # fmt: skip
 
 
 def soft_objective(rows: SplitRows, w: Array, z: Array, T: Array, delta: float) -> SoftObjective:
