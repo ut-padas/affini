@@ -1,8 +1,12 @@
 """Per-cluster statistics and projections (covariances, cross-covariances, distances, residual norms) and array shapes."""
 
+from collections.abc import Callable
+
+import numba as nb
+import numpy as np
 
 from src import IS_CUPY_BACKEND, Array, kernels, xp
-from src.numerics.segments import segment_cross, segment_sum, segments_of
+from src.numerics.segments import segment_cross, segments_of
 
 if IS_CUPY_BACKEND:
     pass
@@ -13,6 +17,44 @@ if IS_CUPY_BACKEND:  # sources in src/kernels/*.cu
     _kern_taylor_residual = _stats.get_function("taylor_residual_norm")
     _kern_fused_split_proj = _stats.get_function("fused_split_projection")
     _kern_fused_mah_proj = _stats.get_function("fused_mahalanobis_projection")
+
+
+@nb.njit(cache=True)
+def _add_outer_products(a, b, labels, out):  # pragma: no cover - compiled
+    """Add each row's ``a_i b_i^T`` to its cluster's matrix in input order, the order of ``segment_sum``'s sparse product."""
+    for i in range(a.shape[0]):
+        total = out[labels[i]]
+        for r in range(a.shape[1]):
+            x = a[i, r]
+            for c in range(b.shape[1]):
+                total[r, c] += x * b[i, c]
+
+
+def _outer_product_sums(a: np.ndarray, b: np.ndarray, labels: np.ndarray, K: int) -> np.ndarray:
+    """
+    ``out[k] = sum of a_i b_i^T over labels[i] == k`` on the CPU, with the bits of ``segment_sum`` of
+    the (N, p, q) array of products but without that array, which at d = 64 is 32 KB per point.
+    """
+    out = np.zeros((K, a.shape[1], b.shape[1]))
+    _add_outer_products(np.ascontiguousarray(a, dtype=np.float64), np.ascontiguousarray(b, dtype=np.float64),
+                        np.ascontiguousarray(labels, dtype=np.int64), out)  # fmt: skip
+    return out
+
+
+# The per-point matrices ``A[labels]`` the CPU forms at a time.
+_INDEXED_MATRIX_BYTES = 32 * 1024**2
+
+
+def _by_row_pieces(f: Callable[[slice], np.ndarray], n: int, entries: int) -> np.ndarray:
+    """
+    ``f`` over all ``n`` rows, computed in pieces that index at most ``_INDEXED_MATRIX_BYTES`` of
+    ``entries``-sized matrices, for row-wise ``f``. No piece has a single row unless ``n`` is 1:
+    ``einsum`` drops unit axes and may then contract in another order.
+    """
+    pieces = max(1, min(-(-n * entries * 8 // _INDEXED_MATRIX_BYTES), n // 2))
+    edges = [n * i // pieces for i in range(pieces + 1)]
+    out = [f(slice(lo, hi)) for lo, hi in zip(edges[:-1], edges[1:], strict=True)]
+    return out[0] if pieces == 1 else np.concatenate(out)
 
 
 def run_fused_stats(
@@ -36,7 +78,7 @@ def run_fused_stats(
         return C_out, E_out
     else:
         dx = X - mus[labels]
-        C_out = segment_sum(dx[:, :, None] * dx[:, None, :], labels, K)
+        C_out = _outer_product_sums(dx, dx, labels, K)
 
         if calc_E:
             assert G is not None and g_mus is not None
@@ -45,7 +87,7 @@ def run_fused_stats(
             g_x = G[n_idx, active_j, :]
             g_mu = g_mus[labels, active_j, :]
             dg = g_x - g_mu
-            E_out = segment_sum(dx[:, :, None] * dg[:, None, :], labels, K)
+            E_out = _outer_product_sums(dx, dg, labels, K)
         else:
             E_out = xp.array([], dtype=xp.float64)
         return C_out, E_out
@@ -59,13 +101,13 @@ def run_fused_cross_cov(X, F, mus, f_mus, labels, K, D, FD):
 
     dx = X - mus[labels]
     df = F - f_mus[labels]
-    return segment_sum(dx[:, :, None] * df[:, None, :], labels, K)
+    return _outer_product_sums(dx, df, labels, K)
 
 
 def run_fused_split_projection(X, mus, labels, M_split, v):
     """
     Computes ``dot(M_split[label] @ (x - mu[label]), v[label])`` per point
-    without materializing an ``(N, d, d)`` indexed matrix tensor on the GPU.
+    without materializing an ``(N, d, d)`` indexed matrix tensor (on the CPU, a piece at a time).
     """
     if IS_CUPY_BACKEND:
         N, D = X.shape
@@ -90,7 +132,7 @@ def run_fused_split_projection(X, mus, labels, M_split, v):
         return scores_out
 
     dx = X - mus[labels]
-    z = xp.einsum("nij,nj->ni", M_split[labels], dx)
+    z = _by_row_pieces(lambda i: xp.einsum("nij,nj->ni", M_split[labels[i]], dx[i]), len(dx), dx.shape[1] ** 2)
     return xp.sum(z * v[labels], axis=1)
 
 
@@ -126,14 +168,14 @@ def taylor_residual_norms(X, F, mus, f_c, labels, A):
         )  # fmt: skip
         return out
     dx = X - mus[labels]
-    lin = xp.einsum("nmd,nd->nm", A[labels], dx)
+    lin = _by_row_pieces(lambda i: xp.einsum("nmd,nd->nm", A[labels[i]], dx[i]), len(dx), A.shape[1] * A.shape[2])
     return xp.linalg.norm(F - (f_c[labels] + lin), axis=1)
 
 
 def run_fused_mahalanobis_projection(dx, labels, U):
     """
     Computes ``dx @ U[label]`` per point without materializing
-    ``U[labels]`` as an ``(N, d, d)`` tensor.
+    ``U[labels]`` as an ``(N, d, d)`` tensor (on the CPU, a piece at a time).
 
     This is used in accepted-cluster trust ellipsoid construction, where
     materializing the indexed eigenvector tensor can be O(N*d^2) memory.
@@ -158,7 +200,7 @@ def run_fused_mahalanobis_projection(dx, labels, U):
         )
         return proj_out
 
-    return xp.einsum("ni,nij->nj", dx, U[labels])
+    return _by_row_pieces(lambda i: xp.einsum("ni,nij->nj", dx[i], U[labels[i]]), len(dx), dx.shape[1] ** 2)
 
 
 def symmetric_point_covariance(

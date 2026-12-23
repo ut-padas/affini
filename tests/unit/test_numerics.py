@@ -208,6 +208,43 @@ def test_fused_stats_on_sorted_labels_with_empty_clusters_match_the_reference():
         np.testing.assert_allclose(XF[k], (X[m] - mus[k]).T @ (F[m] - f_mus[k]), rtol=1e-12, atol=1e-12)
 
 
+@pytest.mark.skipif(IS_CUPY_BACKEND, reason="the NumPy path")
+@pytest.mark.parametrize(("d", "fd", "ordered"), [(1, 1, True), (3, 2, False), (17, 1, True), (40, 3, False)])
+def test_cpu_statistics_keep_the_bits_of_the_formulas_that_index_a_matrix_per_point(d, fd, ordered, monkeypatch):
+    """The trees rest on these sums and contractions, so avoiding their (N, d, d) arrays must not move a bit."""
+    from src.numerics import (
+        run_fused_cross_cov,
+        run_fused_mahalanobis_projection,
+        run_fused_split_projection,
+        run_fused_stats,
+        segment_sum,
+        stats,
+        taylor_residual_norms,
+    )
+
+    rng = np.random.default_rng(d)
+    K, n = 5, 401
+    labels = rng.choice([0, 1, 3, 4], n)  # cluster 2 is empty
+    labels = np.sort(labels) if ordered else labels
+    X, F, G = rng.normal(size=(n, d)) * 10.0 ** rng.integers(-3, 3, (n, 1)), rng.normal(size=(n, fd)), rng.normal(size=(n, fd, d))
+    mus, f_mus, g_mus, comp = rng.normal(size=(K, d)), rng.normal(size=(K, fd)), rng.normal(size=(K, fd, d)), rng.integers(0, fd, K)
+    M, v, A = rng.normal(size=(K, d, d)), rng.normal(size=(K, d)), rng.normal(size=(K, fd, d))
+    dx, df = X - mus[labels], F - f_mus[labels]
+    dg = G[np.arange(n), comp[labels]] - g_mus[labels, comp[labels]]
+    C, E = run_fused_stats(X, mus, labels, K, d, fd, comp, G=G, g_mus=g_mus, calc_E=True)
+    np.testing.assert_array_equal(C, segment_sum(dx[:, :, None] * dx[:, None, :], labels, K))
+    np.testing.assert_array_equal(E, segment_sum(dx[:, :, None] * dg[:, None, :], labels, K))
+    np.testing.assert_array_equal(run_fused_cross_cov(X, F, mus, f_mus, labels, K, d, fd),
+                                  segment_sum(dx[:, :, None] * df[:, None, :], labels, K))  # fmt: skip
+    for limit in (8, 8 * 50 * d * d, 2**40):  # pieces of two rows, of about fifty, and one piece
+        monkeypatch.setattr(stats, "_INDEXED_MATRIX_BYTES", limit)
+        np.testing.assert_array_equal(run_fused_mahalanobis_projection(dx, labels, M), np.einsum("ni,nij->nj", dx, M[labels]))
+        np.testing.assert_array_equal(run_fused_split_projection(X, mus, labels, M, v),
+                                      np.sum(np.einsum("nij,nj->ni", M[labels], dx) * v[labels], axis=1))  # fmt: skip
+        np.testing.assert_array_equal(taylor_residual_norms(X, F, mus, f_mus, labels, A),
+                                      np.linalg.norm(F - (f_mus[labels] + np.einsum("nmd,nd->nm", A[labels], dx)), axis=1))  # fmt: skip
+
+
 def test_grid_cell_numbering_matches_numpy_and_works_beyond_64_dimensions():
     from src.engine.initial import uniform_grid_cluster_labels
     from src.numerics import grid_cell_coords, grid_strides

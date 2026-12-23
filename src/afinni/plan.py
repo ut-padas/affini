@@ -102,8 +102,8 @@ class AFINNIPlan:
         batch X/F/labels, plus twice (augmentation doubles a rejected cluster) the augmented
         X/F/labels, dx, residual work arrays, split scores and sort buffers, including the
         (N, fd, d) per-point gradient temporary of the NumPy Taylor residual
-        (``A[labels]`` in ``taylor_residual_norms``). The CuPy kernel is fused, so that term is conservative
-        on the GPU; it is not tightened, because a smaller estimate would change batch sizes, and
+        (``A[labels]`` in ``taylor_residual_norms``). The CuPy kernel is fused and the NumPy path forms
+        that array a piece at a time, so the term is conservative; it is not tightened, because a smaller estimate would change batch sizes, and
         with them the results.
         """
         d, fd = self.d, self.fd
