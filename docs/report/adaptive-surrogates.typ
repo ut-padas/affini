@@ -1113,7 +1113,8 @@ rest uniformly in its own region. A node that inherits more than $n$ points keep
 so a root, for example, holds every initial point that falls in it. With
 `validation_samples`, a child also inherits its parent's validation points. ART therefore
 fits and tests a node deep in the tree on as many points as the root, concentrated in the
-node's small region.
+node's small region. A minimum, `min_node_points`, replaces $ceil(m p)$ where it is larger; it is
+#ex.defaults.art_affine.min_node_points for affine leaves.
 
 #algorithm(caption: brief([Hit-and-run in a polytope], [Hit-and-run in a polytope @smith1984 @lovasz2003:
   `HitAndRunSampler` in `src/art/sampling.py`. Each new point has its own chain, started
@@ -1373,7 +1374,8 @@ fit and the objective use the same weights, floor and ridge.
     that follows the ridge.
   - The defaults depend on the leaf model. A quadratic leaf has $p = (d + 1)(d + 2)\/2$ coefficients, so
     its nodes are expensive to sample, and it takes $m = #ex.defaults.art_quadratic.sample_multiplier$ points per
-    coefficient, #ex.defaults.art_quadratic.soft_iters steps and a gate width of
+    coefficient, but at least #ex.defaults.art_quadratic.min_node_points points (`min_node_points`), since in few
+    dimensions $m p$ points are a small sample that can pass the test and miss a feature, #ex.defaults.art_quadratic.soft_iters steps and a gate width of
     #ex.defaults.art_quadratic.soft_temperature standard deviations. Affine leaves take
     $m = #ex.defaults.art_affine.sample_multiplier$, #ex.defaults.art_affine.soft_iters steps and
     #ex.defaults.art_affine.soft_temperature. The stopping test sees only a node's own points, so at the same

@@ -7,8 +7,8 @@ Every node of the tree is a convex polytope of the declared box domain (its regi
 cell of a k-means centre) cut by its ancestors' planes. Per batch of nodes,
 ``ARTPlan.process_batch``:
 
-1. tops every node up to ``ceil(sample_multiplier * p)`` training points (``n = ceil(m p)`` in
-   the companion, with ``p = d + 1`` coefficients of an affine leaf) inside its polytope (``HitAndRunSampler``) and draws ``validation_samples`` fresh points;
+1. tops every node up to ``ceil(sample_multiplier * p)`` training points, or ``min_node_points`` if
+   larger (``n`` in the companion, with ``p = d + 1`` coefficients of an affine leaf), inside its polytope (``HitAndRunSampler``) and draws ``validation_samples`` fresh points;
    with ``sampling="convex_combination"`` it instead keeps AFINNI's convex-combination
    augmentation of rejected nodes;
 2. fits the local model on the training points and screens it with the acceptance test;

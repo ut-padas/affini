@@ -114,7 +114,7 @@ names, and the docstring or comment where a name is defined gives its symbol. Pa
 | Ω_C = {u : A u ≤ z} | an ART node's region | the root cell and `constraints`, rows `[a \| z]` of the ancestors' planes; `NodePolytopes` | `core/clusters.py` (`QUEUE_COLUMNS`), `art/sampling.py` |
 | (a, z) | an ART split plane, unit normal and offset; aᵀu ≥ z is the right child | `normal`, `offset` (`RoutingTable`, split records); `w`, `z` in the split search, its kernels and the model file's routing arrays | `art/routing.py`, `art/plan.py`, `art/split_search.py` |
 | π | the locational code (the route from the root, one bit per cut, behind a leading place-holder bit 1) | `locational_code` | `core/clusters.py`, `art/routing.py` |
-| n = ⌈m p⌉, p, m | points per node, coefficients per output, the multiplier | `ARTPlan.n_target`, `ARTPlan.n_coefficients`, `sample_multiplier` | `art/plan.py`, `config.py` (`ARTSettings`) |
+| n = max(⌈m p⌉, n_min), p, m, n_min | points per node, coefficients per output, the multiplier, the fewest points | `ARTPlan.n_target`, `ARTPlan.n_coefficients`, `sample_multiplier`, `min_node_points` | `art/plan.py`, `config.py` (`ARTSettings`) |
 | τ, g | hit-and-run steps, a step's direction | `walk_steps`; `g` | `config.py`, `art/sampling.py` (`HitAndRunSampler`) |
 | n_dir, n_bins | search directions and maximum bins per direction, capped by floor(n/p) | `n_directions`, `n_bins` | `config.py`, `art/plan.py` (`_direction_bank`, `_bins_search`) |
 | yᵢ, φᵢ | a node's values in units of the tolerance, its features | `SplitRows.Y`, `SplitRows.Phi` | `art/split_search.py` |

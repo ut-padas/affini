@@ -20,6 +20,7 @@
     "n_screened": 3,
     "art_affine": {
       "sample_multiplier": 50.0,
+      "min_node_points": 0,
       "soft_iters": 200,
       "soft_temperature": 0.1,
       "soft_coordinates": "whitened",
@@ -27,6 +28,7 @@
     },
     "art_quadratic": {
       "sample_multiplier": 10.0,
+      "min_node_points": 200,
       "soft_iters": 40,
       "soft_temperature": 0.3,
       "soft_coordinates": "whitened",

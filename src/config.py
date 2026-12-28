@@ -67,15 +67,20 @@ logger = logging.getLogger(__name__)
 # leaves cost several times more at equal error on Rosenbrock at d = 10.
 AFFINE_ART_DEFAULTS = {
     "sample_multiplier": 50.0,
+    "min_node_points": 0,
     "soft_iters": 200,
     "soft_temperature": 0.1,
     "soft_coordinates": "whitened",
     "moment_directions": False,
 }
 # Quadratic leaves. A node has (d + 1)(d + 2)/2 coefficients, so its points dominate the evaluations: at equal
-# relative L2 error, this set needed 0.14 to 0.64 times the evaluations of m = 50 on every problem measured.
+# relative L2 error, m = 10 needed 0.14 to 0.64 times the evaluations of m = 50 on every problem measured.
+# In few dimensions 10 p is a small sample (60 points at d = 2, 150 at d = 4), and a leaf can pass its test
+# while it misses a feature: n independent points that all pass exclude, at 95% confidence, only failing fractions of the node
+# above about 3 / n. The minimum of 200 (1.5%) sets n up to d = 4; from d = 5, 10 p is larger.
 QUADRATIC_ART_DEFAULTS = {
     "sample_multiplier": 10.0,
+    "min_node_points": 200,
     "soft_iters": 40,
     "soft_temperature": 0.3,
     "soft_coordinates": "whitened",
@@ -103,8 +108,8 @@ class ARTSettings:
     """
     Settings of ``algorithm="art"`` (see ``src.art``).
 
-    Every node is topped up to ``ceil(sample_multiplier * p)`` training points before it is
-    fitted (``n = ceil(m p)`` in the companion, ``m`` the ``sample_multiplier``), with ``p`` the
+    Every node is topped up to ``max(ceil(sample_multiplier * p), min_node_points)`` training points
+    before it is fitted (``n`` in the companion, ``m`` the ``sample_multiplier``), with ``p`` the
     leaf model's coefficients per output, ``d + 1`` for an affine leaf (``ARTPlan.n_coefficients``;
     the reference ART's ``n_node``, and its multiplier is 50). New
     points are uniform in a box or grid root and hit-and-run endpoints (``walk_steps``
@@ -112,8 +117,8 @@ class ARTSettings:
     ``max(min_side_points, ceil(min_side_fraction * n))`` of the n rows being split.
     Binned initialization also requires p rows per side for the hard fits.
 
-    ``sample_multiplier``, ``soft_iters``, ``soft_temperature``, ``soft_coordinates`` and
-    ``moment_directions`` are None until given: their defaults are ``AFFINE_ART_DEFAULTS`` or
+    ``sample_multiplier``, ``min_node_points``, ``soft_iters``, ``soft_temperature``, ``soft_coordinates``
+    and ``moment_directions`` are None until given: their defaults are ``AFFINE_ART_DEFAULTS`` or
     ``QUADRATIC_ART_DEFAULTS`` by the leaf model, adjusted to ``split_search``, and
     ``TrainingConfig.resolved_art()`` returns the settings a run uses. The tolerance bounds the error
     at a node's training points only, so a smaller ``sample_multiplier`` gives larger errors between
@@ -128,6 +133,9 @@ class ARTSettings:
     # so one tree can be compared under both predictors (kNN and routing).
     sampling: Literal["hit_and_run", "convex_combination"] = "hit_and_run"
     sample_multiplier: float | None = None  # m in the companion; None: 10 for quadratic leaves, else 50
+    # The fewest training points of a node, whatever m p is. None: 200 for quadratic leaves whose
+    # sample_multiplier is not given, else 0, so a given sample_multiplier sets the node's size alone.
+    min_node_points: int | None = None
     # Fresh points per node on which the deployed model is checked before acceptance; a
     # diagnostic, not a certificate (the global claim is AdaptiveSurrogate.audit). 0: none.
     validation_samples: int = 0
@@ -249,6 +257,10 @@ class ARTSettings:
             isinstance(self.sample_multiplier, numbers.Real) and self.sample_multiplier > 0
         ):
             raise ValueError(f"sample_multiplier must be > 0; got {self.sample_multiplier!r}.")
+        if self.min_node_points is not None and (
+            not isinstance(self.min_node_points, numbers.Integral) or isinstance(self.min_node_points, bool) or self.min_node_points < 0
+        ):
+            raise ValueError(f"min_node_points must be None or an integer >= 0; got {self.min_node_points!r}.")
         if not isinstance(self.min_side_fraction, numbers.Real) or not 0 <= self.min_side_fraction < 0.5:
             raise ValueError("min_side_fraction must be in [0, 0.5).")
         for name, low in (("validation_samples", 0), ("min_side_points", 1), ("walk_steps", 1)):
@@ -273,6 +285,8 @@ class ARTSettings:
             defaults["soft_coordinates"] = "raw"
         if self.split_search == "gap":  # no direction bank to add the moment directions to
             defaults["moment_directions"] = False
+        if self.sample_multiplier is not None:  # the caller chose the node's size
+            defaults["min_node_points"] = 0
         return dataclasses.replace(self, **{k: v for k, v in defaults.items() if getattr(self, k) is None})
 
 

@@ -84,8 +84,10 @@ _defaults_noted = False
 def _note_unset_defaults(given, used) -> None:
     """Log once per process, on rank 0, the leaf-dependent defaults a run takes and how to select the uniform ones."""
     global _defaults_noted
-    names = ("sample_multiplier", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
+    names = ("sample_multiplier", "min_node_points", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
     unset = [name for name in names if getattr(given, name) is None]
+    if given.sample_multiplier is not None and "min_node_points" in unset:
+        unset.remove("min_node_points")  # 0 for every leaf model
     if _defaults_noted or not unset or get_mpi_rank() != 0:
         return
     _defaults_noted = True
@@ -123,8 +125,8 @@ class ARTPlan:
         # p in the companion: coefficients of one output's leaf model (d + 1 for an affine leaf).
         self.n_coefficients = self.model.n_features(d)
         self.convex_sampling = s.sampling == "convex_combination"
-        # Every node's training budget, n = ceil(m p) in the companion (m: sample_multiplier).
-        self.n_target = 0 if self.convex_sampling else math.ceil(s.sample_multiplier * self.n_coefficients)
+        # Every node's training budget, n in the companion: ceil(m p) (m: sample_multiplier), or the minimum if larger.
+        self.n_target = 0 if self.convex_sampling else max(math.ceil(s.sample_multiplier * self.n_coefficients), s.min_node_points)
         # The split searches rank and move planes with the affine proxy (_search_rows) instead of the leaf model.
         start = s.affine_search_from
         self.affine_proxy = start is not None and self.n_coefficients >= start and self.n_coefficients != d + 1

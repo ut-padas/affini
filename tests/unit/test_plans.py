@@ -130,22 +130,48 @@ def test_afinni_augments_every_batch_from_its_own_stream(monkeypatch):
 
 
 @pytest.mark.parametrize("leaf,search,expected", [
-    ("quadratic_lsq", "soft", (10, 40, 0.3, "whitened", True)),
-    ("quadratic_lsq", "bins", (10, 40, 0.3, "raw", True)),
-    ("quadratic_lsq", "gap", (10, 40, 0.3, "raw", False)),
-    (None, "soft", (50, 200, 0.1, "whitened", False)),
+    ("quadratic_lsq", "soft", (10, 200, 40, 0.3, "whitened", True)),
+    ("quadratic_lsq", "bins", (10, 200, 40, 0.3, "raw", True)),
+    ("quadratic_lsq", "gap", (10, 200, 40, 0.3, "raw", False)),
+    (None, "soft", (50, 0, 200, 0.1, "whitened", False)),
 ])  # fmt: skip
 def test_unset_art_settings_take_their_leaf_models_defaults(leaf, search, expected):
-    names = ("sample_multiplier", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
+    names = ("sample_multiplier", "min_node_points", "soft_iters", "soft_temperature", "soft_coordinates", "moment_directions")
     cfg = TrainingConfig(atol=0.1, algorithm="art", domain=([0.0], [1.0]), local_model=leaf, art={"split_search": search})
     used = cfg.resolved_art()
     assert tuple(getattr(used, n) for n in names) == expected
     assert cfg.to_dict()["art"] == dataclasses.asdict(used)
     assert all(getattr(cfg.art, n) is None for n in names)
     # Every field given is kept, whatever the leaf model.
-    given = dict(zip(names, (7, 3, 0.2, "raw", False), strict=True))
+    given = dict(zip(names, (7, 90, 3, 0.2, "raw", False), strict=True))
     kept = dataclasses.replace(cfg, art=ARTSettings(split_search=search, **given)).resolved_art()
     assert {n: getattr(kept, n) for n in names} == given
+
+
+@pytest.mark.parametrize("leaf,d,art,expected", [
+    ("quadratic_lsq", 2, None, 200),  # 10 p = 60
+    ("quadratic_lsq", 4, None, 200),  # 10 p = 150
+    ("quadratic_lsq", 5, None, 210),  # 10 p
+    ("quadratic_lsq", 2, {"sample_multiplier": 10}, 60),  # a given multiplier sets the size alone
+    ("quadratic_lsq", 2, {"sample_multiplier": 10, "min_node_points": 500}, 500),
+    ("quadratic_lsq", 2, {"min_node_points": 0}, 60),
+    (None, 2, None, 150),  # affine leaves: 50 p, no minimum
+])  # fmt: skip
+def test_a_node_takes_the_larger_of_the_multiplier_and_the_minimum(leaf, d, art, expected):
+    cfg = TrainingConfig(atol=0.1, algorithm="art", domain=([0.0] * d, [1.0] * d), local_model=leaf, art=art)
+
+    def points(config):
+        return ARTPlan(config, d, 1, Domain(np.zeros(d), np.ones(d)), Roots.build("box", d, 1)).n_target
+
+    assert points(cfg) == expected
+    # The settings a model records give the same nodes when they are passed back.
+    assert points(dataclasses.replace(cfg, art=cfg.to_dict()["art"])) == expected
+
+
+@pytest.mark.parametrize("value", [-1, 2.5, True])
+def test_an_invalid_minimum_is_refused(value):
+    with pytest.raises(ValueError, match="min_node_points"):
+        ARTSettings(min_node_points=value)
 
 
 def test_replacing_the_leaf_model_changes_the_unset_defaults():

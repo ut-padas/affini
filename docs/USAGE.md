@@ -211,6 +211,7 @@ Settings are in `art=ARTSettings(...)`:
 | `sampling` | `"hit_and_run"` (default), or `"convex_combination"`: AFINNI's convex-combination augmentation, to compare predictors on one tree |
 | `store_trust_matrix` | keep the trust matrix per leaf (needed only by `predictor="knn"`) |
 | `sample_multiplier` | each hit-and-run node is topped up to `ceil(multiplier * p)` training points before fitting, with p = d + 1 for affine leaves and (d + 1)(d + 2)/2 for quadratic leaves |
+| `min_node_points` | the fewest training points of a node, where `ceil(multiplier * p)` is smaller |
 | `validation_samples` | fresh points per node on which the deployed model is checked; a diagnostic |
 | `min_side_points`, `min_side_fraction` | Each child must inherit at least `max(min_side_points, ceil(min_side_fraction * n))` of the n rows being split (defaults 1 and 0.05). Binned candidates also need p rows per child for hard fits, where p counts leaf coefficients. Soft refinement may cross infeasible planes. The returned plane needs no hard refit or hard error improvement. |
 | `walk_steps`, `max_walk_steps`, `mixing_z` | hit-and-run steps per new point (box and grid roots are sampled exactly); chains that still drift between their halfway and last step are lengthened up to `max_walk_steps`; chains that did not move are rerun with coordinate directions; a node still drifting, stuck or with an infeasible step is marked `insufficient_sampling` (training warns) |
@@ -220,13 +221,14 @@ Settings are in `art=ARTSettings(...)`:
 | `moment_directions` | add two candidate directions from the node's affine fit, its slope and its residual's principal Hessian direction |
 | `steal_min_load`, `steal_size` | work-stealing thresholds in work units: points after top-up and validation (default: a few nodes) |
 
-Five settings have defaults that depend on the leaf model. Left unset they take these values
+Six settings have defaults that depend on the leaf model. Left unset they take these values
 (`AFFINE_ART_DEFAULTS` and `QUADRATIC_ART_DEFAULTS` in `src/config.py`), and
 `config.resolved_art()` returns the settings a run uses (the model's saved configuration records them too):
 
 | Setting | Quadratic leaves | Affine leaves (and any other) |
 |---|---|---|
 | `sample_multiplier` | 10 | 50 |
+| `min_node_points` | 200, or 0 if `sample_multiplier` is given | 0 |
 | `soft_iters` | 40 | 200 |
 | `soft_temperature` | 0.3 | 0.1 |
 | `soft_coordinates` | `"whitened"` | `"whitened"` |
@@ -236,8 +238,13 @@ Five settings have defaults that depend on the leaf model. Left unset they take 
 defaults it takes. The tolerance bounds the error at a node's training points, so fewer points per node leave
 larger errors between them: with quadratic leaves, `sample_multiplier=10` gives about 1.4 times the 95th
 percentile and relative L2 error of 50 at the same tolerance, and about twice the maximum, for far fewer
-evaluations at equal error. Tighten the tolerance, or raise `sample_multiplier`, where the maximum matters. To
-select m = 50 and the unwhitened search for any leaves:
+evaluations at equal error. In few dimensions 10 points per coefficient are a small sample, so quadratic leaves
+take at least 200 points; this sets the size of a node up to d = 4, where 10 p is at most 150. On eleven functions
+at d = 2 to 4 it cut the runs whose maximum error exceeded five times the tolerance from 62 to 23 of 136, for 3.6,
+2.3 and 1.4 times the evaluations at d = 2, 3 and 4. It is no bound on the maximum: a steep curved front at
+d = 3 and 4 still exceeded five times the tolerance in most runs. Where the maximum matters, tighten the tolerance
+or raise `min_node_points` (500 held nearly every other problem within five times the tolerance), and check the
+model on fresh points (`surrogate.audit`). To select m = 50 and the unwhitened search for any leaves:
 
 ```python
 ARTSettings(sample_multiplier=50, soft_iters=200, soft_temperature=0.1, soft_coordinates="raw", moment_directions=False)
@@ -258,7 +265,8 @@ surrogate.audit(Evaluator(f_fn=f), 3000) # violations (NaN/inf count as violatio
 
 Leaves are affine (`local_model="affine_lsq"`, the default) or full quadratics
 (`local_model="quadratic_lsq"`, the reference ART's `--leaf-degree 2`). Each node samples
-`sample_multiplier` times the leaf model's coefficient count, as the reference ART does, and splits fit
+`sample_multiplier` times the leaf model's coefficient count, as the reference ART does (at least
+`min_node_points`), and splits fit
 the children in that model's basis. Quadratic leaves need far fewer nodes on smooth
 targets; their `(d+1)(d+2)/2` coefficients suit low dimension.
 
