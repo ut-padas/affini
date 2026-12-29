@@ -794,7 +794,9 @@ class ARTPlan:
         Nodes stop after very different numbers of steps, so the loop works on the nodes still
         searching: whenever fewer than half of the nodes it holds are active, it keeps only those
         (``SplitRows.subset``), and the CPU's line search narrows to the nodes still waiting for a
-        step by the same rule. Halving bounds all the copies of a search by one copy of its rows.
+        step by the same rule. Halving the nodes each time bounds the number of copies by the logarithm of their number;
+        for nodes of one size, the copies of one such sequence (the search's, or one line search's) together hold at
+        most the rows it started from.
         """
         s_cfg = self.settings
         delta = s_cfg.soft_weight_floor

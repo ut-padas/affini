@@ -76,8 +76,9 @@ AFFINE_ART_DEFAULTS = {
 # Quadratic leaves. A node has (d + 1)(d + 2)/2 coefficients, so its points dominate the evaluations: at equal
 # relative L2 error, m = 10 needed 0.14 to 0.64 times the evaluations of m = 50 on every problem measured.
 # In few dimensions 10 p is a small sample (60 points at d = 2, 150 at d = 4), and a leaf can pass its test
-# while it misses a feature: n independent points that all pass exclude, at 95% confidence, only failing fractions of the node
-# above about 3 / n. The minimum of 200 (1.5%) sets n up to d = 4; from d = 5, 10 p is larger.
+# while it misses a feature: n points independent of a leaf that all pass exclude, at 95% confidence, only failing fractions
+# of the node above about 3 / n. The points of a node are also its fit's, so for them this is a guide, not a bound. The
+# minimum of 200 (1.5%) sets n up to d = 4; from d = 5, 10 p is larger.
 QUADRATIC_ART_DEFAULTS = {
     "sample_multiplier": 10.0,
     "min_node_points": 200,
@@ -222,7 +223,14 @@ class ARTSettings:
     steal_size: int | None = None
 
     def __post_init__(self) -> None:
-        """Validate the settings."""
+        """
+        Validate the settings, and hold every integer as a Python int: a NumPy unsigned one would
+        turn the int64 counts it meets into floats.
+        """
+        for name in (f.name for f in dataclasses.fields(self)):
+            value = getattr(self, name)
+            if isinstance(value, numbers.Integral) and not isinstance(value, bool):
+                setattr(self, name, int(value))
         for name, choices in (
             ("roots", ("box", "grid", "voronoi")),
             ("sampling", ("hit_and_run", "convex_combination")),

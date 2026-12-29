@@ -33,11 +33,17 @@ def _add_outer_products(a, b, labels, out):  # pragma: no cover - compiled
 def _outer_product_sums(a: np.ndarray, b: np.ndarray, labels: np.ndarray, K: int) -> np.ndarray:
     """
     ``out[k] = sum of a_i b_i^T over labels[i] == k`` on the CPU, with the bits of ``segment_sum`` of
-    the (N, p, q) array of products but without that array, which at d = 64 is 32 KB per point.
+    the (N, p, q) array of float64 products but without that array, which at d = 64 is 32 KB per point.
+    The compiled loop checks no index, so labels outside ``[0, K)`` or of another length are refused here.
     """
+    labels = np.ascontiguousarray(labels, dtype=np.int64)  # what the loop reads: a masked label is seen here too
+    if not len(a) == len(b) == len(labels):
+        raise ValueError(f"need one label per row; got {len(a)} and {len(b)} rows and {len(labels)} labels.")
+    if len(labels) and (np.min(labels) < 0 or np.max(labels) >= K):
+        raise ValueError(f"labels must be in [0, {K}); got {np.min(labels)} to {np.max(labels)}.")
     out = np.zeros((K, a.shape[1], b.shape[1]))
     _add_outer_products(np.ascontiguousarray(a, dtype=np.float64), np.ascontiguousarray(b, dtype=np.float64),
-                        np.ascontiguousarray(labels, dtype=np.int64), out)  # fmt: skip
+                        labels, out)  # fmt: skip
     return out
 
 

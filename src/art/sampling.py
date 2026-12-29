@@ -6,7 +6,7 @@ import numpy as np
 
 from src import IS_CUPY_BACKEND, Array, kernels, xp
 from src.art.geometry import Domain, Roots
-from src.art.rng import GOLDEN, counter_uniform_pairs
+from src.art.rng import GOLDEN, MIX1, MIX2, counter_uniform_pairs
 from src.art.split_search import segment_sum
 from src.art.walk_cpu import hr_walk_cpu
 from src.components.sampling import ClusterPoints, Sampler
@@ -288,7 +288,8 @@ class HitAndRunSampler(Sampler):
                         np.ascontiguousarray(self._lo, dtype=np.float64), np.ascontiguousarray(self._hi, dtype=np.float64),
                         C, d, int(cons.shape[1]), self.roots.n_roots if self.roots.is_voronoi else 0, (d + 1) // 2,
                         int(coordinate), t_from, t_to, self._start_hashes + 1 + self.max_walk_steps * self._step_hashes,
-                        self._start_hashes + 1, np.uint64((purpose << 56) + GOLDEN % 2**56), self.FEASIBILITY_TOL)  # fmt: skip
+                        self._start_hashes + 1, np.uint64((purpose << 56) + GOLDEN % 2**56), np.uint64(MIX1), np.uint64(MIX2),
+                        self.FEASIBILITY_TOL)  # fmt: skip
         elif n:
             _hr_kernel()(((n + 127) // 128,), (128,), (
                 U, bad, labels.astype(xp.int64), draw.astype(xp.int64), geo.keys.astype(xp.uint64), cons, root,

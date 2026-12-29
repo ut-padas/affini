@@ -1,6 +1,11 @@
 """Tests for the src/art package: random streams, roots, polytope sampling, cuts and routing."""
 
+import json
+import os
+import subprocess
+import sys
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1041,11 +1046,33 @@ def test_soft_search_drops_stopped_nodes_without_changing_any_result(plane_featu
     assert batch[2].any() and not batch[2][5]
 
 
-def test_the_cpu_walk_can_be_cached_on_disk():
-    """A jitted closure is recompiled, and cached under a new name, in every process."""
-    from src.art.walk_cpu import hr_walk_cpu
-
-    assert hr_walk_cpu.py_func.__closure__ is None
+def test_the_cpu_walk_is_cached_on_disk_and_takes_the_stream_constants_as_arguments(tmp_path):
+    """A second process loads the compiled walk instead of compiling it, and other multipliers reach the loaded code."""
+    code = (
+        "import json, numpy as np\n"
+        "from src.art import rng\n"
+        "from src.art.walk_cpu import hr_walk_cpu, mix\n"
+        "u = np.uint64\n"
+        "out = [int(mix(u(12345), u(rng.MIX1), u(m))) for m in (rng.MIX2, 7)]\n"
+        "same = int(rng._mix64(np.array([12345], dtype=np.uint64))[0])\n"
+        "def walk(m2):\n"
+        "    U, one = np.full((1, 2), 0.5), np.zeros(1, np.int64)\n"
+        "    hr_walk_cpu(U, np.zeros(1, bool), one, one, np.ones(1, u), np.zeros((1, 0, 3)), one, np.zeros((1, 2)), np.ones((1, 2)),\n"
+        "                np.zeros((1, 2)), 2, 0, 0, 1, 0, 0, 3, 100, 1, u(5), u(rng.MIX1), u(m2), 1e-12)\n"
+        "    return U[0].tolist()\n"
+        "hits = lambda f: sum(f.stats.cache_hits.values())\n"
+        "walks = [walk(rng.MIX2), walk(7)]\n"
+        "print(json.dumps([out, same, walks, [hits(mix), hits(hr_walk_cpu)]]))\n"
+    )
+    env = os.environ | {"NUMBA_CACHE_DIR": str(tmp_path), "SURROGATE_DEVICE": "cpu", "SURROGATE_MPI": "off"}
+    root = Path(__file__).resolve().parents[2]
+    runs = [json.loads(subprocess.run([sys.executable, "-c", code], cwd=root, env=env, check=True, capture_output=True, text=True)
+                       .stdout.splitlines()[-1]) for _ in range(2)]  # fmt: skip
+    for (value, other), same, (point, moved), _ in runs:
+        assert value == same != other
+        assert point != moved and all(0 < x < 1 for x in point + moved)
+    assert runs[0][2] == runs[1][2]
+    assert [hits for *_, hits in runs] == [[0, 0], [1, 1]]
 
 
 def test_whitened_soft_search_without_steps_keeps_the_bins_plane_exactly():

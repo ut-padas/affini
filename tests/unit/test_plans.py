@@ -6,11 +6,15 @@ import inspect
 import numpy as np
 import pytest
 
+from src import xp
 from src.afinni import AFINNIPlan
 from src.art import ARTPlan, Domain, Roots
 from src.config import ARTSettings, TrainingConfig
 from src.core.clusters import ClusterBatch
+from src.core.evaluation import Evaluator
 from src.core.plan import Plan
+from src.surrogate import AdaptiveSurrogate
+from tests._helpers import host
 
 
 def _plans():
@@ -166,6 +170,19 @@ def test_a_node_takes_the_larger_of_the_multiplier_and_the_minimum(leaf, d, art,
     assert points(cfg) == expected
     # The settings a model records give the same nodes when they are passed back.
     assert points(dataclasses.replace(cfg, art=cfg.to_dict()["art"])) == expected
+
+
+def test_numpy_integers_in_the_settings_train_the_same_tree():
+    """An unsigned NumPy integer would turn the plan's int64 counts into floats, which cannot index."""
+    def leaves(integer):
+        art = ARTSettings(min_node_points=integer(300), min_side_points=integer(2), validation_samples=integer(3))
+        assert type(art.min_node_points) is int
+        s = AdaptiveSurrogate()
+        s.train(np.empty((0, 2)), TrainingConfig(algorithm="art", domain=([-1] * 2, [1] * 2), rtol=0.1, atol=0.1, local_model="quadratic_lsq",
+                                                 art=art), Evaluator(f_fn=lambda x: xp.sin(5 * x[:, 0]) + x[:, 1] ** 2))  # fmt: skip
+        return host(s.X_src)
+
+    np.testing.assert_array_equal(leaves(np.uint64), leaves(int))
 
 
 @pytest.mark.parametrize("value", [-1, 2.5, True])

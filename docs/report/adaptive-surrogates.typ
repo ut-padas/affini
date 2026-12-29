@@ -282,7 +282,7 @@ objects are the same.
   [ART: a split plane, its unit normal and offset; the side $a^top u >= z$ is the child $Cp$], [$(a, z)$, $norm(a) = 1$ #h(0.3em) (`normal`, `offset` in the code)],
   [ART: a node's region, in coordinates $u in [0, 1]^d$ of the domain. Each ancestor's plane adds one row, $plus.minus a^top$ to $A$ and $plus.minus z$ to $bold(z)$, the sign chooses the node's side, and the box's faces are rows too],[$Omega_C = {u : A u <= bold(z)}$],
   [ART: a node's locational code], [$pi$ #h(0.3em) (`locational_code`)],
-  [ART: the number of points a node is fitted on, the multiplier $m$ times the number $p$ of coefficients of an affine model], [$n = ceil(m p)$, $p = d + 1$ #h(0.3em) ($m$ is `sample_multiplier`)],
+  [ART: the number of points a node is fitted on, the multiplier $m$ times the number $p$ of coefficients of an affine model, or the minimum $n_"min"$ where that is larger], [$n = max(ceil(m p), n_"min")$, $p = d + 1$ #h(0.3em) ($m$ is `sample_multiplier`, $n_"min"$ is `min_node_points`)],
   [the MPI ranks, and the work of rank $i$], [$P$, $w_i$],
 )
 
@@ -1105,16 +1105,16 @@ names an octree cell and locates it @warren1993. ART keeps only the naming part.
 
 == A fixed budget of points in every node
 
-ART fits each node on at least $n = ceil(m p)$ points, where $p = d + 1$ is the number of
-coefficients of an affine model and $m$ is the `sample_multiplier`. In the running example
+ART fits each node on at least $n = max(ceil(m p), n_"min")$ points, where $p = d + 1$ is the number of
+coefficients of an affine model, $m$ is the `sample_multiplier` and $n_"min"$ is `min_node_points`. In the running example
 $m = #ex.settings.art.sample_multiplier$ and $n = #ex.settings.art.node_points$. A node
 inherits the points of its parent that fall on its side, which cost nothing, and draws the
 rest uniformly in its own region. A node that inherits more than $n$ points keeps them all,
 so a root, for example, holds every initial point that falls in it. With
 `validation_samples`, a child also inherits its parent's validation points. ART therefore
 fits and tests a node deep in the tree on as many points as the root, concentrated in the
-node's small region. A minimum, `min_node_points`, replaces $ceil(m p)$ where it is larger; it is
-#ex.defaults.art_affine.min_node_points for affine leaves.
+node's small region. The minimum $n_"min"$ is #ex.defaults.art_affine.min_node_points for affine leaves, so there
+$n = ceil(m p)$.
 
 #algorithm(caption: brief([Hit-and-run in a polytope], [Hit-and-run in a polytope @smith1984 @lovasz2003:
   `HitAndRunSampler` in `src/art/sampling.py`. Each new point has its own chain, started

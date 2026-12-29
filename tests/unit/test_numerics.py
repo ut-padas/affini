@@ -209,6 +209,15 @@ def test_fused_stats_on_sorted_labels_with_empty_clusters_match_the_reference():
 
 
 @pytest.mark.skipif(IS_CUPY_BACKEND, reason="the NumPy path")
+@pytest.mark.parametrize("labels", [[0, -1, 1], [0, 1, 2], [0, 1], [1], np.ma.array([0, 2, 1], mask=[False, True, False])])
+def test_cpu_statistics_refuse_labels_the_compiled_loop_would_misplace(labels):
+    from src.numerics import run_fused_cross_cov
+
+    with pytest.raises((ValueError, IndexError)):
+        run_fused_cross_cov(np.ones((3, 2)), np.ones((3, 1)), np.zeros((3, 2)), np.zeros((3, 1)), np.ma.asarray(labels) if np.ma.isMA(labels) else np.array(labels), 2, 2, 1)
+
+
+@pytest.mark.skipif(IS_CUPY_BACKEND, reason="the NumPy path")
 @pytest.mark.parametrize(("d", "fd", "ordered"), [(1, 1, True), (3, 2, False), (17, 1, True), (40, 3, False)])
 def test_cpu_statistics_keep_the_bits_of_the_formulas_that_index_a_matrix_per_point(d, fd, ordered, monkeypatch):
     """The trees rest on these sums and contractions, so avoiding their (N, d, d) arrays must not move a bit."""

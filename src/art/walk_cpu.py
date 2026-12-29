@@ -1,27 +1,24 @@
 """
-The hit-and-run walk of ``src.art.sampling`` on the CPU (Numba), in its own module so that it is compiled
-once and cached on disk: a jitted closure gets a new cache entry, and a new compilation, in every process.
+The hit-and-run walk of ``src.art.sampling`` on the CPU (Numba), in its own module so that its
+compiled code is cached on disk and reused: a jitted closure gets a new cache entry, and a new compilation, in every
+process. Numba renews an entry when this file changes, so whatever comes from another module is an argument.
 """
 
 import numba as nb
 import numpy as np
 
-from src.art.rng import MIX1, MIX2
-
-_M1, _M2 = np.uint64(MIX1), np.uint64(MIX2)
-
 
 @nb.njit(cache=True, error_model="numpy")  # IEEE inf/NaN on division by zero, as NumPy and CUDA
-def mix(z):  # pragma: no cover - compiled
-    """The splitmix64 finalizer (``rng._mix64``)."""
-    z = (z ^ (z >> np.uint64(30))) * _M1
-    z = (z ^ (z >> np.uint64(27))) * _M2
+def mix(z, m1, m2):  # pragma: no cover - compiled
+    """The splitmix64 finalizer (``rng._mix64``), with its multipliers ``rng.MIX1`` and ``rng.MIX2``."""
+    z = (z ^ (z >> np.uint64(30))) * m1
+    z = (z ^ (z >> np.uint64(27))) * m2
     return z ^ (z >> np.uint64(31))
 
 
 @nb.njit(cache=True, error_model="numpy")  # IEEE inf/NaN on division by zero, as NumPy and CUDA
 def hr_walk_cpu(U, bad, labels, draw, keys, cons_all, root, lo_all, hi_all, C, d, h, R, q, coordinate, t_from, t_to,
-                block, base, tag, tol):  # pragma: no cover - compiled  # fmt: skip
+                block, base, tag, m1, m2, tol):  # pragma: no cover - compiled  # fmt: skip
     """
     ``hr_walk`` (kernels/hit_and_run.cu) as a serial loop over chains: the same direction, chords,
     feasibility checks and counter-stream uniforms, statement for statement, so CPU and GPU walks
@@ -38,7 +35,7 @@ def hr_walk_cpu(U, bad, labels, draw, keys, cons_all, root, lo_all, hi_all, C, d
         for t in range(t_from, t_to):
             ctr0 = draw[i] * block + base + t * (q + 1)
             for p in range(q + 1):
-                z = mix(keys[k] ^ mix(np.uint64(ctr0 + p) + tag))
+                z = mix(keys[k] ^ mix(np.uint64(ctr0 + p) + tag, m1, m2), m1, m2)
                 r[2 * p] = (np.float64(z >> np.uint64(32)) + 0.5) * 2.3283064365386963e-10
                 r[2 * p + 1] = (np.float64(z & np.uint64(0xFFFFFFFF)) + 0.5) * 2.3283064365386963e-10
             if coordinate:
