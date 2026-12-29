@@ -266,7 +266,11 @@ surrogate.audit(Evaluator(f_fn=f), 3000) # violations (NaN/inf count as violatio
 Routed prediction works through the queries in chunks. The default is 5,000 queries on the CPU;
 on the GPU it is what about 2 GiB of temporaries hold for the model's dimension and leaf type, at
 most 2 million. `batch_size` in `predict` overrides it, and affine and quadratic leaves give the
-same bits for every chunk size.
+same bits for every chunk size. The kNN / trust-region predictor takes 5,000 queries on the CPU and
+50,000 on the GPU, or fewer where the candidates' trust matrices, or with many outputs the chosen
+leaves' models, would exceed 2 GiB. That bounds these two gathers, not all the memory in use, and with
+`exact_outside=True` the search also lists every leaf that contains a flagged query (5,000 queries at a time): pass a smaller `batch_size` on a small or busy GPU. On the GPU its predictions can change at
+rounding level with the chunk size, and with them the outside flag of a query on a trust region's boundary.
 
 Leaves are affine (`local_model="affine_lsq"`, the default) or full quadratics
 (`local_model="quadratic_lsq"`, the reference ART's `--leaf-degree 2`). Each node samples

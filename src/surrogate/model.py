@@ -83,17 +83,39 @@ ROUTE_CHUNK_CPU = 5000
 # are as large as this memory allows, up to a size beyond which the launches no longer matter.
 ROUTE_GATHER_BYTES = 2 << 30
 ROUTE_CHUNK_GPU_MAX = 2_000_000
-# Bytes of the (chunk, k_coarse, d, d) trust-matrix gather in kNN prediction, its largest array.
-# 5,000 queries stay within it while k_coarse d^2 <= 53,687 (d up to 73 with 10 candidates, up to 32
-# with 50), so low-dimensional prediction keeps its chunks. CuPy's einsum is not chunk-invariant
+# Queries per kNN prediction chunk (AFINNI) where the gather below fits. On the GPU the kernel launches
+# dominate smaller chunks, while chunks four times larger gain little for four times the memory.
+KNN_CHUNK_CPU = 5000
+KNN_CHUNK_GPU = 50_000
+# Bytes of the largest gather in a kNN prediction chunk: the candidates' (chunk, k_coarse, d, d) trust
+# matrices or, with many outputs, the chosen leaves' model columns.
+# 50,000 queries stay within it while k_coarse d^2 <= 5,368 (d up to 23 with 10 candidates, up to 10
+# with 50), 5,000 while k_coarse d^2 <= 53,687 (d up to 73 and up to 32). CuPy's einsum is not chunk-invariant
 # (its contraction path depends on the shape), so on the GPU a smaller chunk can change a
 # prediction at rounding level; NumPy's is per query.
 KNN_GATHER_BYTES = 2 << 30
+# Flagged queries per containment search: it lists every (query, leaf) pair it finds, and how many leaves
+# contain a query is not known in advance (thousands of long ellipsoids can).
+CONTAINMENT_QUERIES = 5000
 
 
-def knn_chunk_size(k_coarse: int, d: int, preferred: int = 5000) -> int:
-    """Queries per kNN prediction chunk: ``preferred``, or fewer so the trust-matrix gather fits ``KNN_GATHER_BYTES``."""
-    return int(max(1, min(preferred, KNN_GATHER_BYTES // (8 * max(1, k_coarse) * d * d))))
+def _leaf_row(leaf_params: dict[str, Array]) -> int:
+    """Values one leaf holds over all of ``leaf_params``, which evaluating it at one query gathers."""
+    return sum(math.prod(column.shape[1:]) for column in leaf_params.values())
+
+
+def knn_chunk_size(
+    k_coarse: int, d: int, preferred: int | None = None, k_nn: int = 0, leaf_params: dict[str, Array] | None = None
+) -> int:
+    """
+    Queries per kNN prediction chunk: ``preferred`` (default ``KNN_CHUNK_CPU`` or ``KNN_CHUNK_GPU``), or fewer so that
+    the candidates' trust matrices, and then the ``k_nn`` chosen leaves' rows of ``leaf_params``, each fit
+    ``KNN_GATHER_BYTES``. The two are never held together. A leaf counts four times its row, as in
+    ``route_chunk_size``, for the factors and products of its evaluation.
+    """
+    preferred = preferred or (KNN_CHUNK_GPU if IS_CUPY_BACKEND else KNN_CHUNK_CPU)
+    per_query = max(max(1, k_coarse) * d * d, 4 * k_nn * _leaf_row(leaf_params or {}))
+    return int(max(1, min(preferred, KNN_GATHER_BYTES // (8 * per_query))))
 
 
 def route_chunk_size(leaf_params: dict[str, Array], d: int) -> int:
@@ -105,8 +127,7 @@ def route_chunk_size(leaf_params: dict[str, Array], d: int) -> int:
     """
     if not IS_CUPY_BACKEND:
         return ROUTE_CHUNK_CPU
-    leaf_row = sum(math.prod(column.shape[1:]) for column in leaf_params.values())
-    return int(max(1, min(ROUTE_CHUNK_GPU_MAX, ROUTE_GATHER_BYTES // (8 * (4 * leaf_row + 6 * d)))))
+    return int(max(1, min(ROUTE_CHUNK_GPU_MAX, ROUTE_GATHER_BYTES // (8 * (4 * _leaf_row(leaf_params) + 6 * d)))))
 
 
 def _make_knn_index(centroids: Array):
@@ -620,7 +641,7 @@ class AdaptiveSurrogate:
     ) -> tuple[Array, Array]:
         """
         Predict this rank's queries in chunks of ``batch_size`` (default ``knn_chunk_size``)
-        to bound the (chunk, k_coarse, d, d) trust-matrix gather; see ``predict`` for the method
+        to bound its gathers of trust matrices and leaf columns; see ``predict`` for the method
         and ``exact_outside``.
         """
         N, D = query_points.shape
@@ -649,7 +670,7 @@ class AdaptiveSurrogate:
 
         assert self.local_model is not None, "no local model; was the surrogate trained?"
         leaf_params = self.model_params()
-        batch_size = batch_size or knn_chunk_size(k_coarse, D)
+        batch_size = batch_size or knn_chunk_size(k_coarse, D, k_nn=k_nn, leaf_params=leaf_params)
 
         all_predictions = []
         all_outside = []
@@ -672,6 +693,8 @@ class AdaptiveSurrogate:
             dist_sq_coarse = xp.einsum(
                 "nki,nkij,nkj->nk", dx_coarse, trust_matrices_coarse, dx_coarse
             )
+            # Freed before the next gather (the leaves' columns below, or the next chunk's matrices).
+            del trust_matrices_coarse, centroids_coarse, dx_coarse
 
             # 3. Phase 2: Refine to top k_nn based on true Trust Region distance (d_i)
             sorted_local_indices = xp.argsort(dist_sq_coarse, axis=1)
@@ -859,22 +882,24 @@ class AdaptiveSurrogate:
         ``nn_idx`` and ``dist_sq`` (rows, k) with each flagged row's (best distance > 1)
         containing leaves ahead of its candidates, nearest first; the other rows unchanged.
         """
-        flagged = xp.flatnonzero(xp.min(dist_sq, axis=1) > 1.0)
-        if flagged.shape[0] == 0:
+        every = xp.flatnonzero(xp.min(dist_sq, axis=1) > 1.0)
+        if every.shape[0] == 0:
             return nn_idx, dist_sq
         k = nn_idx.shape[1]
-        rows, leaves, d = self.containment_index().containing(queries[flagged])
-        if rows.shape[0] == 0:
-            return nn_idx, dist_sq
-        new_i, new_d = best_containing(rows, leaves, d, int(flagged.shape[0]), k)
-        # Containing leaves have distance <= 1 and every candidate of a flagged row > 1, so a
-        # stable sort puts them first; the inf padding goes last.
-        cat_d = xp.concatenate([new_d, dist_sq[flagged]], axis=1)
-        cat_i = xp.concatenate([new_i, nn_idx[flagged]], axis=1)
-        top = xp.argsort(cat_d, axis=1, **({} if IS_CUPY_BACKEND else {"kind": "stable"}))[:, :k]
         nn_idx, dist_sq = nn_idx.copy(), dist_sq.copy()
-        nn_idx[flagged] = xp.take_along_axis(cat_i, top, axis=1)
-        dist_sq[flagged] = xp.take_along_axis(cat_d, top, axis=1)
+        for s in range(0, int(every.shape[0]), CONTAINMENT_QUERIES):
+            flagged = every[s : s + CONTAINMENT_QUERIES]
+            rows, leaves, d = self.containment_index().containing(queries[flagged])
+            if rows.shape[0] == 0:
+                continue
+            new_i, new_d = best_containing(rows, leaves, d, int(flagged.shape[0]), k)
+            # Containing leaves have distance <= 1 and every candidate of a flagged row > 1, so a
+            # stable sort puts them first; the inf padding goes last.
+            cat_d = xp.concatenate([new_d, dist_sq[flagged]], axis=1)
+            cat_i = xp.concatenate([new_i, nn_idx[flagged]], axis=1)
+            top = xp.argsort(cat_d, axis=1, **({} if IS_CUPY_BACKEND else {"kind": "stable"}))[:, :k]
+            nn_idx[flagged] = xp.take_along_axis(cat_i, top, axis=1)
+            dist_sq[flagged] = xp.take_along_axis(cat_d, top, axis=1)
         return nn_idx, dist_sq
 
     def filter_unguaranteed_local(
@@ -908,13 +933,17 @@ class AdaptiveSurrogate:
             dist_sq_coarse = xp.einsum(
                 "nki,nkij,nkj->nk", dx_coarse, trust_matrices_coarse, dx_coarse
             )
+            # Freed before the next gather (the leaves' columns below, or the next chunk's matrices).
+            del trust_matrices_coarse, centroids_coarse, dx_coarse
 
             # 3. Mask: a query is outside if its closest Mahalanobis distance is > 1.0
             outside = xp.min(dist_sq_coarse, axis=1) > 1.0
             if exact_outside and bool(xp.any(outside)):
-                flagged = xp.flatnonzero(outside)
-                rows, _, _ = self.containment_index().containing(batch_queries[flagged])
-                outside[flagged[rows]] = False
+                every = xp.flatnonzero(outside)
+                for s in range(0, int(every.shape[0]), CONTAINMENT_QUERIES):
+                    flagged = every[s : s + CONTAINMENT_QUERIES]
+                    rows, _, _ = self.containment_index().containing(batch_queries[flagged])
+                    outside[flagged[rows]] = False
             all_outside.append(outside)
 
         return xp.concatenate(all_outside, axis=0)

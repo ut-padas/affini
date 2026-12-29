@@ -56,11 +56,21 @@ def test_batch_size_does_not_change_predictions(surrogate):
 def test_default_knn_chunks_bound_the_trust_matrix_gather(monkeypatch, surrogate):
     import src.surrogate.model as model
 
-    assert model.knn_chunk_size(10, 2) == 5000 and model.knn_chunk_size(10, 73) == 5000
+    with monkeypatch.context() as m:
+        m.setattr(model, "IS_CUPY_BACKEND", False)
+        assert model.knn_chunk_size(10, 2) == 5000 and model.knn_chunk_size(10, 73) == 5000
+        m.setattr(model, "IS_CUPY_BACKEND", True)
+        assert model.knn_chunk_size(10, 2) == 50_000 and model.knn_chunk_size(10, 23) == 50_000
+        assert model.knn_chunk_size(10, 24) == (2 << 30) // (8 * 10 * 24 * 24)  # the gather's limit from here on
     assert model.knn_chunk_size(50, 100) == (2 << 30) // (8 * 50 * 100 * 100)
     assert model.knn_chunk_size(10, 100, preferred=50_000) == (2 << 30) // (8 * 10 * 100 * 100)
+    # Many outputs: five leaves of 512 affine outputs in d = 10 outweigh fifty 10 x 10 trust matrices.
+    leaf = {"centroids": np.empty((1, 10)), "f": np.empty((1, 512)), "A_fit": np.empty((1, 512, 10)), "b_fit": np.empty((1, 512))}
+    row = 10 + 512 + 5120 + 512
+    assert model.knn_chunk_size(50, 10, k_nn=5, leaf_params=leaf) == (2 << 30) // (8 * 4 * 5 * row)
+    assert model.knn_chunk_size(10, 10, k_nn=1, leaf_params={"b_fit": np.empty((1, 1))}) == model.knn_chunk_size(10, 10)
     Q = xp.asarray(rng.uniform(-1, 1, (101, 2)))
-    whole = surrogate.predict(Q, k_nn=4)
+    whole = surrogate.predict(Q, coarse_factor=40)
     sizes = []
     original = model.knn_chunk_size
 
@@ -69,13 +79,22 @@ def test_default_knn_chunks_bound_the_trust_matrix_gather(monkeypatch, surrogate
         return sizes[-1]
 
     monkeypatch.setattr(model, "knn_chunk_size", recording)
-    k_coarse = min(4 * 10, surrogate.N_src)  # k_nn * coarse_factor, clipped to the leaves
+    k_coarse = min(40, surrogate.N_src)  # k_nn * coarse_factor, clipped to the leaves
     monkeypatch.setattr(model, "KNN_GATHER_BYTES", 8 * k_coarse * 2 * 2 * 7)  # 7 queries
-    chunked = surrogate.predict(Q, k_nn=4)
+    chunked = surrogate.predict(Q, coarse_factor=40)
     assert sizes == [7]
     assert_backend_equal(chunked[0], whole[0])
     np.testing.assert_array_equal(host(chunked[1]), host(whole[1]))
     np.testing.assert_array_equal(host(surrogate.filter_unguaranteed_local(Q, k_coarse=k_coarse)), host(whole[1]))
+    # Prediction sizes its chunk with this model's own columns and neighbours, once those are the larger gather.
+    row = sum(int(np.prod(v.shape[1:])) for v in surrogate.model_params().values())
+    k = min(8, surrogate.N_src)
+    assert 4 * k * row > min(64, surrogate.N_src) * 2 * 2
+    monkeypatch.setattr(model, "KNN_GATHER_BYTES", 8 * 4 * k * row * 7)
+    sizes.clear()
+    blended, reference = surrogate.predict(Q, k_nn=8, coarse_factor=8), surrogate.predict(Q, k_nn=8, coarse_factor=8, batch_size=101)
+    assert sizes == [7]
+    assert_backend_equal(blended[0], reference[0])
 
 
 @pytest.mark.parametrize(("local_model", "leaf_row"), [("affine_lsq", 3 + 2 + 2 * 3 + 2), ("quadratic_lsq", 3 + 2 + 2 * 10 + 1)])
@@ -132,6 +151,31 @@ def test_the_exact_outside_flag_does_not_depend_on_the_candidates(surrogate):
         exact = host(surrogate.predict(xp.asarray(Q), k_nn=1, coarse_factor=coarse, exact_outside=True)[1])
         np.testing.assert_array_equal(exact, outside)
     np.testing.assert_array_equal(host(surrogate.filter_unguaranteed_local(xp.asarray(Q), k_coarse=1, exact_outside=True)), outside)
+
+
+@pytest.mark.parametrize("k_nn", [1, 2])
+def test_the_exact_search_takes_the_flagged_queries_a_group_at_a_time(monkeypatch, surrogate, k_nn):
+    """The pairs it lists grow with the leaves that contain a query, so the number of queries per search is bounded."""
+    import src.surrogate.model as model
+
+    Q = xp.asarray(np.random.default_rng(1).uniform(-1.3, 1.3, (4000, 2)))
+    calls = []
+    containing = model.TrustRegionContainment.containing
+    monkeypatch.setattr(model.TrustRegionContainment, "containing", lambda self, q: calls.append(int(q.shape[0])) or containing(self, q))
+
+    def run():
+        calls.clear()
+        out = surrogate.predict(Q, k_nn=k_nn, coarse_factor=k_nn, batch_size=4000, exact_outside=True)
+        flags = surrogate.filter_unguaranteed_local(Q, k_coarse=k_nn, batch_size=4000, exact_outside=True)
+        return *out, flags, list(calls)
+
+    *whole, one_each = run()
+    monkeypatch.setattr(model, "CONTAINMENT_QUERIES", 150)
+    *grouped, many = run()
+    assert len(one_each) == 2 and len(many) > 4 and max(many) == 150
+    assert_backend_equal(grouped[0], whole[0])
+    for a, b in zip(grouped[1:], whole[1:], strict=True):
+        np.testing.assert_array_equal(host(a), host(b))
 
 
 @pytest.mark.parametrize("k_nn", [1, 2])

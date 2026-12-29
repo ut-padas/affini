@@ -32,11 +32,15 @@ training data; it grows towards a search of every leaf when most queries lie far
 import numpy as np
 
 from src import IS_CUPY_BACKEND, Array, kernels, xp
+from src.numerics import by_row_pieces
 
 # Bytes of trust matrices per batched eigh call (its workspace is a few copies).
 EIG_BLOCK_BYTES = 256 << 20
 # Bytes of the GPU's uint8 (queries x leaves) mask per launch.
 MASK_BLOCK_BYTES = 256 << 20
+# Bytes of the (pairs, d, d) trust matrices gathered at a time for the distances of the pairs found: a
+# query far from every near centre can lie in hundreds of leaves.
+PAIR_BLOCK_BYTES = 256 << 20
 # Leaves per bucket of the CPU's box tree; buckets of 16 visited 7% of the leaves at d = 10, 64
 # visited 27%, as larger buckets' union boxes widen.
 CPU_BUCKET = 16
@@ -158,9 +162,13 @@ class TrustRegionContainment:
             empty = xp.empty(0, dtype=xp.int64)
             return empty, empty, xp.empty(0)
         rows, leaves = self._pairs_gpu(Q) if IS_CUPY_BACKEND else self._pairs_cpu(Q)
-        # The same expression as predict's candidate distances, on the few pairs found.
-        dx = Q[rows] - self.centroids[leaves]
-        dist = xp.einsum("ni,nij,nj->n", dx, self.trust_matrices[leaves], dx)
+
+        def distances(i: slice) -> Array:
+            """The same expression as predict's candidate distances, for the pairs ``i``."""
+            dx = Q[rows[i]] - self.centroids[leaves[i]]
+            return xp.einsum("ni,nij,nj->n", dx, self.trust_matrices[leaves[i]], dx)
+
+        dist = by_row_pieces(distances, int(rows.shape[0]), Q.shape[1] ** 2, PAIR_BLOCK_BYTES)
         keep = dist <= 1.0  # predict's test, in case its rounding differs from the search's
         return rows[keep], leaves[keep], dist[keep]
 

@@ -44,6 +44,7 @@ from src.numerics.segments import (
     sort_by_block_then_value,
 )
 from src.numerics.stats import (
+    by_row_pieces,
     centroid_distances,
     convert_to_2d_array,
     convert_to_3d_array,
@@ -55,4 +56,4 @@ from src.numerics.stats import (
     taylor_residual_norms,
 )
 
-__all__ = ["DOPRI5", "LSTSQ_RCOND_THRESHOLD", "TINY_EPS", "ButcherTableau", "centroid_distances", "convert_to_2d_array", "convert_to_3d_array", "count_groups", "det_einsum", "det_matmul", "get_n_smallest_per_block", "get_prime_factors", "grid_cell_coords", "grid_strides", "grouped_cross", "integrate_ensemble", "leading_eigvec", "lsq_hessian_in_eigenbasis", "lstsq_auto", "reduce_max_1d", "reduce_sum_1d", "repeats", "run_fused_cross_cov", "run_fused_mahalanobis_projection", "run_fused_split_projection", "run_fused_stats", "segment_cross", "segment_layout", "segment_sum", "solve_regularized_covariance_inplace", "sort_by_block_then_value", "spd_factor", "spd_solve", "spd_solve_factored", "symmetric_point_covariance", "taylor_residual_norms", "uniform_grid_bins"]
+__all__ = ["DOPRI5", "LSTSQ_RCOND_THRESHOLD", "TINY_EPS", "ButcherTableau", "by_row_pieces", "centroid_distances", "convert_to_2d_array", "convert_to_3d_array", "count_groups", "det_einsum", "det_matmul", "get_n_smallest_per_block", "get_prime_factors", "grid_cell_coords", "grid_strides", "grouped_cross", "integrate_ensemble", "leading_eigvec", "lsq_hessian_in_eigenbasis", "lstsq_auto", "reduce_max_1d", "reduce_sum_1d", "repeats", "run_fused_cross_cov", "run_fused_mahalanobis_projection", "run_fused_split_projection", "run_fused_stats", "segment_cross", "segment_layout", "segment_sum", "solve_regularized_covariance_inplace", "sort_by_block_then_value", "spd_factor", "spd_solve", "spd_solve_factored", "symmetric_point_covariance", "taylor_residual_norms", "uniform_grid_bins"]

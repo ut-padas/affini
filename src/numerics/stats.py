@@ -42,19 +42,19 @@ def _outer_product_sums(a: np.ndarray, b: np.ndarray, labels: np.ndarray, K: int
 
 
 # The per-point matrices ``A[labels]`` the CPU forms at a time.
-_INDEXED_MATRIX_BYTES = 32 * 1024**2
+INDEXED_MATRIX_BYTES = 32 * 1024**2
 
 
-def _by_row_pieces(f: Callable[[slice], np.ndarray], n: int, entries: int) -> np.ndarray:
+def by_row_pieces(f: Callable[[slice], Array], n: int, entries: int, max_bytes: int | None = None) -> Array:
     """
-    ``f`` over all ``n`` rows, computed in pieces that index at most ``_INDEXED_MATRIX_BYTES`` of
-    ``entries``-sized matrices, for row-wise ``f``. No piece has a single row unless ``n`` is 1:
-    ``einsum`` drops unit axes and may then contract in another order.
+    ``f`` over all ``n`` rows, computed in pieces that index about ``max_bytes`` (default ``INDEXED_MATRIX_BYTES``) of
+    ``entries``-sized matrices at most, for row-wise ``f``. No piece has a single row unless ``n`` is 1, even where two or
+    three rows exceed the budget: ``einsum`` drops unit axes and may then contract in another order.
     """
-    pieces = max(1, min(-(-n * entries * 8 // _INDEXED_MATRIX_BYTES), n // 2))
+    pieces = max(1, min(-(-n * entries * 8 // (max_bytes or INDEXED_MATRIX_BYTES)), n // 2))
     edges = [n * i // pieces for i in range(pieces + 1)]
     out = [f(slice(lo, hi)) for lo, hi in zip(edges[:-1], edges[1:], strict=True)]
-    return out[0] if pieces == 1 else np.concatenate(out)
+    return out[0] if pieces == 1 else xp.concatenate(out)
 
 
 def run_fused_stats(
@@ -132,7 +132,7 @@ def run_fused_split_projection(X, mus, labels, M_split, v):
         return scores_out
 
     dx = X - mus[labels]
-    z = _by_row_pieces(lambda i: xp.einsum("nij,nj->ni", M_split[labels[i]], dx[i]), len(dx), dx.shape[1] ** 2)
+    z = by_row_pieces(lambda i: xp.einsum("nij,nj->ni", M_split[labels[i]], dx[i]), len(dx), dx.shape[1] ** 2)
     return xp.sum(z * v[labels], axis=1)
 
 
@@ -168,7 +168,7 @@ def taylor_residual_norms(X, F, mus, f_c, labels, A):
         )  # fmt: skip
         return out
     dx = X - mus[labels]
-    lin = _by_row_pieces(lambda i: xp.einsum("nmd,nd->nm", A[labels[i]], dx[i]), len(dx), A.shape[1] * A.shape[2])
+    lin = by_row_pieces(lambda i: xp.einsum("nmd,nd->nm", A[labels[i]], dx[i]), len(dx), A.shape[1] * A.shape[2])
     return xp.linalg.norm(F - (f_c[labels] + lin), axis=1)
 
 
@@ -200,7 +200,7 @@ def run_fused_mahalanobis_projection(dx, labels, U):
         )
         return proj_out
 
-    return _by_row_pieces(lambda i: xp.einsum("ni,nij->nj", dx[i], U[labels[i]]), len(dx), dx.shape[1] ** 2)
+    return by_row_pieces(lambda i: xp.einsum("ni,nij->nj", dx[i], U[labels[i]]), len(dx), dx.shape[1] ** 2)
 
 
 def symmetric_point_covariance(

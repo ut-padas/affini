@@ -5,7 +5,7 @@ import pytest
 
 from src import xp
 from src.neighbors import TrustRegionContainment, best_containing
-from tests._helpers import host
+from tests._helpers import assert_backend_equal, host
 
 
 def _elongated_leaves(rng, n, d, offset=0.0):
@@ -71,6 +71,29 @@ def test_queries_with_more_containing_leaves_than_a_row_holds_get_all_of_them(mo
     for a, b in zip(whole, small, strict=True):
         np.testing.assert_array_equal(a, b)
     assert np.bincount(whole[0]).max() > 1  # some query has more hits than one slot
+
+
+def test_the_distances_of_many_pairs_are_computed_a_piece_at_a_time(monkeypatch):
+    """A query can lie in hundreds of leaves, so the pairs' trust matrices are never all gathered at once."""
+    import src.neighbors.containment as containment
+
+    rng = np.random.default_rng(12)
+    C, T, _ = _elongated_leaves(rng, 200, 3)
+    X = C[rng.integers(0, 200, 300)]
+    index = TrustRegionContainment(xp.asarray(C), xp.asarray(T))
+    whole = [host(a) for a in index.containing(xp.asarray(X))]
+    gathered, pieces = [], containment.by_row_pieces
+
+    def recorded(f, n, entries, max_bytes):
+        return pieces(lambda i: gathered.append(i.stop - i.start) or f(i), n, entries, max_bytes)
+
+    monkeypatch.setattr(containment, "by_row_pieces", recorded)
+    monkeypatch.setattr(containment, "PAIR_BLOCK_BYTES", 8 * 9 * 20)  # twenty 3 x 3 matrices
+    small = [host(a) for a in index.containing(xp.asarray(X))]
+    assert len(gathered) > 5 and max(gathered) <= 20
+    np.testing.assert_array_equal(small[0], whole[0])
+    np.testing.assert_array_equal(small[1], whole[1])
+    assert_backend_equal(small[2], whole[2])
 
 
 def test_the_box_tree_holds_every_leaf_once_and_nests_its_boxes():

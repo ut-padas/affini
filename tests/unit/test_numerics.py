@@ -237,7 +237,7 @@ def test_cpu_statistics_keep_the_bits_of_the_formulas_that_index_a_matrix_per_po
     np.testing.assert_array_equal(run_fused_cross_cov(X, F, mus, f_mus, labels, K, d, fd),
                                   segment_sum(dx[:, :, None] * df[:, None, :], labels, K))  # fmt: skip
     for limit in (8, 8 * 50 * d * d, 2**40):  # pieces of two rows, of about fifty, and one piece
-        monkeypatch.setattr(stats, "_INDEXED_MATRIX_BYTES", limit)
+        monkeypatch.setattr(stats, "INDEXED_MATRIX_BYTES", limit)
         np.testing.assert_array_equal(run_fused_mahalanobis_projection(dx, labels, M), np.einsum("ni,nij->nj", dx, M[labels]))
         np.testing.assert_array_equal(run_fused_split_projection(X, mus, labels, M, v),
                                       np.sum(np.einsum("nij,nj->ni", M[labels], dx) * v[labels], axis=1))  # fmt: skip
