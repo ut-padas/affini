@@ -11,6 +11,7 @@ uniform points of its domain.
 import functools
 import json
 import logging
+import math
 import time
 import warnings
 from collections.abc import Callable
@@ -75,7 +76,13 @@ def _collective(what: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     return decorate
 
 
-ROUTE_CHUNK = 5000  # queries per routed chunk (ART); routing gathers only (d + 1) per query and level
+# Queries per routed chunk (ART) on the CPU: smaller chunks repeat the per-level NumPy calls more
+# often, much larger ones leave the cache.
+ROUTE_CHUNK_CPU = 5000
+# On the GPU a chunk costs a fixed series of kernel launches and one wait per tree level, so chunks
+# are as large as this memory allows, up to a size beyond which the launches no longer matter.
+ROUTE_GATHER_BYTES = 2 << 30
+ROUTE_CHUNK_GPU_MAX = 2_000_000
 # Bytes of the (chunk, k_coarse, d, d) trust-matrix gather in kNN prediction, its largest array.
 # 5,000 queries stay within it while k_coarse d^2 <= 53,687 (d up to 73 with 10 candidates, up to 32
 # with 50), so low-dimensional prediction keeps its chunks. CuPy's einsum is not chunk-invariant
@@ -87,6 +94,19 @@ KNN_GATHER_BYTES = 2 << 30
 def knn_chunk_size(k_coarse: int, d: int, preferred: int = 5000) -> int:
     """Queries per kNN prediction chunk: ``preferred``, or fewer so the trust-matrix gather fits ``KNN_GATHER_BYTES``."""
     return int(max(1, min(preferred, KNN_GATHER_BYTES // (8 * max(1, k_coarse) * d * d))))
+
+
+def route_chunk_size(leaf_params: dict[str, Array], d: int) -> int:
+    """
+    Queries per routed chunk. On the GPU, as many as keep a chunk's temporaries within ``ROUTE_GATHER_BYTES``, at
+    most ``ROUTE_CHUNK_GPU_MAX``: a query gathers one plane per level and then one row of every leaf column, and
+    evaluating a quadratic leaf holds up to four arrays of that row's size (two factors, their product and the
+    features). The number of leaves does not enter.
+    """
+    if not IS_CUPY_BACKEND:
+        return ROUTE_CHUNK_CPU
+    leaf_row = sum(math.prod(column.shape[1:]) for column in leaf_params.values())
+    return int(max(1, min(ROUTE_CHUNK_GPU_MAX, ROUTE_GATHER_BYTES // (8 * (4 * leaf_row + 6 * d)))))
 
 
 def _make_knn_index(centroids: Array):
@@ -525,7 +545,8 @@ class AdaptiveSurrogate:
         ``predictor="route"`` (the default, and only meaningful choice, for ART
         models): each query is routed down the tree to exactly one leaf, whose model
         predicts it; "outside" then means outside the domain only (such queries are routed
-        from the nearest domain point). ``k_nn`` and the trust-region options do not apply.
+        from the nearest domain point). ``k_nn`` and the trust-region options do not apply;
+        ``batch_size`` defaults to ``route_chunk_size``.
         A leaf's ``terminal_reason`` and ``validation_status`` are in ``art_leaves``.
         """
         predictor = predictor or ("route" if self.routing is not None else "knn")
@@ -565,7 +586,7 @@ class AdaptiveSurrogate:
 
         # Run mathematical logic independently with batching
         if predictor == "route":
-            local_preds, local_mask = self.predict_route_local(local_queries, batch_size or ROUTE_CHUNK)
+            local_preds, local_mask = self.predict_route_local(local_queries, batch_size)
         else:
             local_preds, local_mask = self.predict_local(
                 query_points=local_queries,
@@ -708,12 +729,16 @@ class AdaptiveSurrogate:
         else:
             return predictions, outside
 
-    def predict_route_local(self, query_points: Array, batch_size: int = ROUTE_CHUNK) -> tuple[Array, Array]:
-        """``(predictions, outside_domain)`` for this rank's queries by routing (see ``predict``)."""
+    def predict_route_local(self, query_points: Array, batch_size: int | None = None) -> tuple[Array, Array]:
+        """
+        ``(predictions, outside_domain)`` for this rank's queries by routing (see ``predict``), in chunks of
+        ``batch_size`` (default ``route_chunk_size``).
+        """
         fd = self.f_src.shape[1]
         if query_points.shape[0] == 0:
             return xp.empty((0, fd), dtype=xp.float64), xp.empty((0,), dtype=bool)
         leaf_params = self.model_params()
+        batch_size = batch_size or route_chunk_size(leaf_params, int(query_points.shape[1]))
         preds, outs = [], []
         for s in range(0, int(query_points.shape[0]), batch_size):
             q = xp.asarray(query_points[s : s + batch_size], dtype=xp.float64)

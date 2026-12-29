@@ -263,6 +263,11 @@ surrogate.route_details(X)               # per query: leaf, outside, terminal_re
 surrogate.audit(Evaluator(f_fn=f), 3000) # violations (NaN/inf count as violations) on fresh uniform points, with a binomial upper bound
 ```
 
+Routed prediction works through the queries in chunks. The default is 5,000 queries on the CPU;
+on the GPU it is what about 2 GiB of temporaries hold for the model's dimension and leaf type, at
+most 2 million. `batch_size` in `predict` overrides it, and affine and quadratic leaves give the
+same bits for every chunk size.
+
 Leaves are affine (`local_model="affine_lsq"`, the default) or full quadratics
 (`local_model="quadratic_lsq"`, the reference ART's `--leaf-degree 2`). Each node samples
 `sample_multiplier` times the leaf model's coefficient count, as the reference ART does (at least

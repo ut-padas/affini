@@ -8,6 +8,7 @@ import pytest
 from src import xp
 from src.components.modes import SurrogateMode
 from src.config import TrainingConfig
+from src.core.evaluation import Evaluator
 from src.surrogate import AdaptiveSurrogate
 from tests._helpers import assert_backend_equal, host, train_surrogate
 
@@ -75,6 +76,44 @@ def test_default_knn_chunks_bound_the_trust_matrix_gather(monkeypatch, surrogate
     assert_backend_equal(chunked[0], whole[0])
     np.testing.assert_array_equal(host(chunked[1]), host(whole[1]))
     np.testing.assert_array_equal(host(surrogate.filter_unguaranteed_local(Q, k_coarse=k_coarse)), host(whole[1]))
+
+
+@pytest.mark.parametrize(("local_model", "leaf_row"), [("affine_lsq", 3 + 2 + 2 * 3 + 2), ("quadratic_lsq", 3 + 2 + 2 * 10 + 1)])
+def test_default_route_chunks_follow_the_leaf_size_and_keep_every_bit(monkeypatch, local_model, leaf_row):
+    """On the GPU the routed chunk comes from the memory one query needs; predictions do not depend on it."""
+    import src.surrogate.model as model
+
+    def g(x):  # d = 3, two outputs; a leaf row holds the centre, f there and the model's own columns
+        return xp.stack((xp.sin(3 * x[:, 0]) * x[:, 1], x[:, 2] ** 3 + x[:, 0]), axis=1)
+
+    art = AdaptiveSurrogate()
+    art.train(np.empty((0, 3)), TrainingConfig(algorithm="art", domain=([-1] * 3, [1] * 3), atol=0.1, rtol=0.1,
+                                               local_model=local_model, max_levels=20), Evaluator(f_fn=g))  # fmt: skip
+    assert art.N_src > 1
+    params = art.model_params()
+    monkeypatch.setattr(model, "IS_CUPY_BACKEND", False)
+    assert model.route_chunk_size(params, 3) == model.ROUTE_CHUNK_CPU
+    monkeypatch.setattr(model, "IS_CUPY_BACKEND", True)
+    assert model.route_chunk_size(params, 3) == model.ROUTE_CHUNK_GPU_MAX  # low d: the cap, not the memory
+    per_query = 8 * (4 * leaf_row + 6 * 3)
+    monkeypatch.setattr(model, "ROUTE_GATHER_BYTES", 7 * per_query)
+    assert model.route_chunk_size(params, 3) == 7
+    monkeypatch.setattr(model, "ROUTE_GATHER_BYTES", 1)
+    assert model.route_chunk_size(params, 3) == 1  # never an empty chunk
+
+    monkeypatch.setattr(model, "ROUTE_GATHER_BYTES", 7 * per_query)
+    routed = []
+    route = art.routing.route
+    monkeypatch.setattr(type(art.routing), "route", lambda self, q: routed.append(int(q.shape[0])) or route(q))
+    Q = xp.asarray(rng.uniform(-1, 1, (101, 3)))
+    by_default = art.predict_route_local(Q)
+    assert routed == [7] * 14 + [3]
+    routed.clear()
+    whole = art.predict_route_local(Q, 1000)  # an explicit chunk size wins
+    assert routed == [101]
+    for got, expected in zip(by_default, whole, strict=True):
+        np.testing.assert_array_equal(host(got), host(expected))
+    np.testing.assert_array_equal(host(art.predict(Q)[0]), host(whole[0]))
 
 
 def _brute_outside(surrogate, Q):
